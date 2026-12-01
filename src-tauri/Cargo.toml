@@ -8,6 +8,11 @@ tauri-build = { version = "2" }
 tauri = { version = "2" }
 serde.workspace = true
 downloadx-core = { path = "../crates/downloadx-core" }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+tokio = { version = "1", features = ["fs", "io-util"] }
+futures-util = "0.3"
+uuid = { version = "1", features = ["v4"] }
+url = "2"
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
