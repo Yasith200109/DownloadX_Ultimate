@@ -1,0 +1,14 @@
+[package]
+name = "downloadx-ultimate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[build-dependencies]
+tauri-build = { version = "2" }
+[dependencies]
+tauri = { version = "2" }
+serde.workspace = true
+downloadx-core = { path = "../crates/downloadx-core" }
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]

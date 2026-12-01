@@ -1,0 +1,10 @@
+[workspace]
+members = ["src-tauri", "crates/downloadx-core"]
+resolver = "2"
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
