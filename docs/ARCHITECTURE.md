@@ -23,4 +23,6 @@ Windows-first desktop application. The UI is a client of the engine; it must nev
 ## Multi-network
 Bandwidth aggregation requires independent upstream connections and per-socket/interface binding. Wi-Fi and Ethernet connected to the same upstream router do not create extra ISP bandwidth. This is a Windows-specific engineering milestone, not a UI-only feature.
 
-Current milestone: desktop shell, dashboard foundation, and transfer-domain primitives. Real network transfers are not implemented yet.
+Current implementation: the desktop shell and dashboard are connected to a Rust HTTP/HTTPS single-stream transfer engine. Transfers stream into unique temporary files, update live progress, validate Content-Length when supplied, sync to disk, and atomically finalize without overwriting an existing destination. Active transfers can be cancelled during connection setup or streaming; incomplete temporary files are removed. Download metadata is currently held in memory only.
+
+Not yet implemented: pause/resume, persistent history, segmented/multi-connection transfers, browser integration, and multi-interface routing. These remain separate milestones and must not be represented as available features.
