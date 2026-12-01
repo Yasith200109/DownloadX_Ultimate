@@ -2,18 +2,19 @@ use downloadx_core::{DownloadState, DownloadSummary};
 use futures_util::StreamExt;
 use reqwest::Client;
 use std::{collections::HashMap, path::PathBuf, sync::{Arc, Mutex}, time::{Duration, Instant}};
+use tokio_util::sync::CancellationToken;
 use tokio::{fs, fs::OpenOptions, io::AsyncWriteExt};
 use url::Url;
 use uuid::Uuid;
 
 #[derive(Clone)]
-pub struct DownloadEngine { client: Client, downloads: Arc<Mutex<HashMap<String, DownloadSummary>>> }
+pub struct DownloadEngine { client: Client, downloads: Arc<Mutex<HashMap<String, DownloadSummary>>>, cancellations: Arc<Mutex<HashMap<String, CancellationToken>>> }
 
 impl DownloadEngine {
     pub fn new() -> Self {
         let client = Client::builder().connect_timeout(Duration::from_secs(20))
             .user_agent("DownloadX Ultimate/0.1.0").build().expect("valid HTTP client configuration");
-        Self { client, downloads: Arc::new(Mutex::new(HashMap::new())) }
+        Self { client, downloads: Arc::new(Mutex::new(HashMap::new())), cancellations: Arc::new(Mutex::new(HashMap::new())) }
     }
 
     pub fn list(&self) -> Vec<DownloadSummary> {
@@ -39,21 +40,45 @@ impl DownloadEngine {
             total_bytes: None, bytes_per_second: 0, connections: 1,
         };
         self.downloads.lock().map_err(|_| "Download state is unavailable.".to_string())?.insert(id.clone(), item);
+        let cancellation = CancellationToken::new();
+        if let Ok(mut tasks) = self.cancellations.lock() { tasks.insert(id.clone(), cancellation.clone()); }
         let engine = self.clone();
         let task_id = id.clone();
         tauri::async_runtime::spawn(async move {
-            if engine.transfer(task_id.clone(), raw_url, directory).await.is_err() {
-                engine.set_state(&task_id, DownloadState::Failed);
+            match engine.transfer(task_id.clone(), raw_url, directory, cancellation).await {
+                Ok(()) => engine.set_state(&task_id, DownloadState::Completed),
+                Err(error) if error == "__DOWNLOADX_CANCELLED__" => engine.set_state(&task_id, DownloadState::Cancelled),
+                Err(_) => engine.set_state(&task_id, DownloadState::Failed),
             }
         });
         Ok(id)
     }
 
-    fn set_state(&self, id: &str, state: DownloadState) {
-        if let Ok(mut map) = self.downloads.lock() { if let Some(item) = map.get_mut(id) { item.state = state; } }
+    pub fn cancel(&self, id: &str) -> Result<(), String> {
+        let state = self.downloads.lock().map_err(|_| "Download state is unavailable.")?
+            .get(id).map(|item| item.state);
+        match state {
+            Some(DownloadState::Connecting | DownloadState::Downloading) => {},
+            Some(DownloadState::Completed) => return Err("This download has already completed.".into()),
+            Some(DownloadState::Cancelled) => return Err("This download is already cancelled.".into()),
+            Some(DownloadState::Failed) => return Err("This download has already failed.".into()),
+            Some(_) => return Err("This download cannot be cancelled in its current state.".into()),
+            None => return Err("Download not found.".into()),
+        }
+        let tasks = self.cancellations.lock().map_err(|_| "Download controls are unavailable.")?;
+        let token = tasks.get(id).ok_or("Download task is no longer active.")?;
+        token.cancel();
+        Ok(())
     }
 
-    async fn transfer(&self, id: String, url: String, directory: PathBuf) -> Result<(), String> {
+    fn set_state(&self, id: &str, state: DownloadState) {
+        if let Ok(mut map) = self.downloads.lock() { if let Some(item) = map.get_mut(id) { item.state = state; if state == DownloadState::Completed { item.progress = 1.0; item.bytes_per_second = 0; } } }
+        if matches!(state, DownloadState::Completed | DownloadState::Cancelled | DownloadState::Failed) {
+            if let Ok(mut tasks) = self.cancellations.lock() { tasks.remove(id); }
+        }
+    }
+
+    async fn transfer(&self, id: String, url: String, directory: PathBuf, cancellation: CancellationToken) -> Result<(), String> {
         let file_name = {
             let map = self.downloads.lock().map_err(|_| "Download state is unavailable.")?;
             map.get(&id).ok_or("Download task no longer exists.")?.file_name.clone()
@@ -76,7 +101,12 @@ impl DownloadEngine {
             let mut stream = response.bytes_stream();
             let started = Instant::now();
             let mut received: u64 = 0;
-            while let Some(next) = stream.next().await {
+            loop {
+                let next = tokio::select! {
+                    _ = cancellation.cancelled() => { drop(file); return Err("__DOWNLOADX_CANCELLED__".into()); },
+                    value = stream.next() => value,
+                };
+                let Some(next) = next else { break; };
                 let chunk = next.map_err(|e| format!("Transfer interrupted: {e}"))?;
                 file.write_all(&chunk).await.map_err(|e| format!("Disk write failed: {e}"))?;
                 received = received.saturating_add(chunk.len() as u64);
@@ -98,9 +128,6 @@ impl DownloadEngine {
         }.await;
         if result.is_err() { let _ = fs::remove_file(&temporary_path).await; }
         result?;
-        if let Ok(mut map) = self.downloads.lock() {
-            if let Some(item) = map.get_mut(&id) { item.state = DownloadState::Completed; item.progress = 1.0; item.bytes_per_second = 0; }
-        }
         Ok(())
     }
 }
