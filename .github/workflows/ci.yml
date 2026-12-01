@@ -26,7 +26,21 @@ jobs:
       - name: Test Rust workspace
         run: cargo test --workspace
       - name: Build Windows desktop application
-        run: npm run tauri build
+        shell: pwsh
+        run: |
+          $maxAttempts = 3
+          for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+            Write-Host "DownloadX build attempt $attempt of $maxAttempts"
+            npm run tauri build
+            if ($LASTEXITCODE -eq 0) {
+              exit 0
+            }
+            if ($attempt -lt $maxAttempts) {
+              Write-Warning "Tauri bundling failed. Retrying after a short delay so its NSIS tool download can be fetched cleanly."
+              Start-Sleep -Seconds 8
+            }
+          }
+          throw "Windows application build failed after $maxAttempts attempts."
       - name: Upload Windows installer
         uses: actions/upload-artifact@v4
         with:
