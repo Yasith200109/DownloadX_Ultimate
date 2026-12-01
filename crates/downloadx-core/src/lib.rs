@@ -3,7 +3,7 @@ use serde::Serialize;
 pub type DownloadId = String;
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub enum DownloadState { Queued, Connecting, Downloading, Paused, Verifying, Completed, Failed }
+pub enum DownloadState { Queued, Connecting, Downloading, Paused, Verifying, Completed, Failed, Cancelled }
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadSummary { pub id: DownloadId, pub file_name: String, pub source_host: String, pub destination: String, pub state: DownloadState, pub progress: f64, pub downloaded_bytes: u64, pub total_bytes: Option<u64>, pub bytes_per_second: u64, pub connections: u16 }
