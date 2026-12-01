@@ -1,4 +1,4 @@
-import { useEffect,useMemo,useState } from "react";
+import { useEffect,useMemo,useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Activity,ArrowDownToLine,Bell,CheckCircle2,ChevronDown,Clock3,CloudDownload,FileArchive,FolderOpen,Gauge,Globe2,HardDrive,LayoutDashboard,ListFilter,MoreHorizontal,Plus,Search,Settings2,ShieldCheck,SlidersHorizontal,Sparkles,Zap,AudioWaveform,CircleHelp,X,Download } from "lucide-react";
 type DownloadState="queued"|"connecting"|"downloading"|"paused"|"verifying"|"completed"|"failed";
@@ -12,7 +12,7 @@ export default function App(){
  useEffect(()=>{void refresh();const timer=window.setInterval(()=>void refresh(),900);return()=>window.clearInterval(timer)},[]);
  const filtered=useMemo(()=>items.filter(x=>x.fileName.toLowerCase().includes(query.toLowerCase())),[items,query]);
  const speed=items.reduce((n,x)=>n+x.bytesPerSecond,0),activeCount=items.filter(x=>x.state==="downloading"||x.state==="connecting").length,done=items.filter(x=>x.state==="completed").length;
- const submit=async(e:React.FormEvent)=>{e.preventDefault();setStarting(true);setFormError("");try{await invoke("start_download",{url:url.trim(),destination:destination.trim()});setShowAdd(false);setUrl("");void refresh()}catch(err){setFormError(String(err))}finally{setStarting(false)}};
+ const submit=async(e:FormEvent)=>{e.preventDefault();setStarting(true);setFormError("");try{await invoke("start_download",{url:url.trim(),destination:destination.trim()});setShowAdd(false);setUrl("");void refresh()}catch(err){setFormError(String(err))}finally{setStarting(false)}};
  return <div className="shell"><aside className="sidebar"><div className="brand"><div className="brand-mark"><AudioWaveform size={22}/></div><div><b>Download<span>X</span></b><small>ULTIMATE EDITION</small></div></div>
  <button className="new-btn" onClick={()=>setShowAdd(true)}><Plus size={17}/> New download <kbd>Ctrl N</kbd></button>
  {groups.map(g=><section className="nav-group" key={g.title}><label>{g.title}</label>{g.items.map(([name,Icon])=><button key={name} onClick={()=>setActive(name)} className={"nav-item "+(active===name?"selected":"")}><Icon size={17}/><span>{name}</span>{["Media grabber","Site grabber","Torrents","Network studio"].includes(name)&&<em>SOON</em>}</button>)}</section>)}
