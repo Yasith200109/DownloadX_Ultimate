@@ -90,7 +90,10 @@ impl DownloadEngine {
         }
         let temporary_path = directory.join(format!(".downloadx-{id}.part"));
         let result = async {
-            let response = self.client.get(&url).send().await.map_err(|e| format!("Connection failed: {e}"))?;
+            let response = tokio::select! {
+                _ = cancellation.cancelled() => return Err("__DOWNLOADX_CANCELLED__".into()),
+                result = self.client.get(&url).send() => result.map_err(|e| format!("Connection failed: {e}"))?,
+            };
             if !response.status().is_success() { return Err(format!("Server returned HTTP {}.", response.status().as_u16())); }
             let total = response.content_length();
             if let Ok(mut map) = self.downloads.lock() {
@@ -136,4 +139,19 @@ fn safe_file_name(raw: &str) -> String {
     let cleaned: String = raw.chars().map(|c| if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') { '_' } else { c }).collect();
     let trimmed = cleaned.trim_matches(|c: char| c == ' ' || c == '.');
     if trimmed.is_empty() { "download.bin".into() } else { trimmed.chars().take(180).collect() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::safe_file_name;
+
+    #[test]
+    fn sanitizes_windows_unsafe_filename_characters() {
+        assert_eq!(safe_file_name("bad:name?.zip"), "bad_name_.zip");
+    }
+
+    #[test]
+    fn uses_fallback_for_empty_filename() {
+        assert_eq!(safe_file_name("..."), "download.bin");
+    }
 }
