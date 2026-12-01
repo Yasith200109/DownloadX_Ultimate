@@ -1,25 +1,107 @@
 use downloadx_core::{DownloadState, DownloadSummary};
 use futures_util::StreamExt;
 use reqwest::Client;
-use std::{collections::HashMap, path::PathBuf, sync::{Arc, Mutex}, time::{Duration, Instant}};
-use tokio_util::sync::CancellationToken;
+use rusqlite::{params, Connection};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 use tokio::{fs, fs::OpenOptions, io::AsyncWriteExt};
+use tokio_util::sync::CancellationToken;
 use url::Url;
 use uuid::Uuid;
 
 #[derive(Clone)]
-pub struct DownloadEngine { client: Client, downloads: Arc<Mutex<HashMap<String, DownloadSummary>>>, cancellations: Arc<Mutex<HashMap<String, CancellationToken>>> }
+pub struct DownloadEngine {
+    client: Client,
+    downloads: Arc<Mutex<HashMap<String, DownloadSummary>>>,
+    cancellations: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    database: Arc<Mutex<Connection>>,
+}
 
 impl DownloadEngine {
-    pub fn new() -> Self {
-        let client = Client::builder().connect_timeout(Duration::from_secs(20))
-            .user_agent("DownloadX Ultimate/0.1.0").build().expect("valid HTTP client configuration");
-        Self { client, downloads: Arc::new(Mutex::new(HashMap::new())), cancellations: Arc::new(Mutex::new(HashMap::new())) }
+    pub fn new(database_path: PathBuf) -> Result<Self, String> {
+        if let Some(parent) = database_path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Cannot create DownloadX data directory: {e}"))?;
+        }
+
+        let database = Connection::open(&database_path)
+            .map_err(|e| format!("Cannot open download history database: {e}"))?;
+        database
+            .execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 PRAGMA synchronous = FULL;
+                 CREATE TABLE IF NOT EXISTS downloads (
+                     id TEXT PRIMARY KEY NOT NULL,
+                     payload TEXT NOT NULL,
+                     updated_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_downloads_updated
+                     ON downloads(updated_at DESC);",
+            )
+            .map_err(|e| format!("Cannot initialize download history database: {e}"))?;
+
+        let mut recovered = HashMap::new();
+        {
+            let mut statement = database
+                .prepare("SELECT payload FROM downloads ORDER BY updated_at DESC")
+                .map_err(|e| format!("Cannot read download history: {e}"))?;
+            let rows = statement
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| format!("Cannot query download history: {e}"))?;
+            for row in rows {
+                let payload = row.map_err(|e| format!("Cannot read a download history row: {e}"))?;
+                let mut item: DownloadSummary = serde_json::from_str(&payload)
+                    .map_err(|e| format!("Download history contains invalid data: {e}"))?;
+                if matches!(
+                    item.state,
+                    DownloadState::Connecting | DownloadState::Downloading | DownloadState::Paused
+                ) {
+                    item.state = DownloadState::Interrupted;
+                    item.bytes_per_second = 0;
+                    recovered.insert(item.id.clone(), item);
+                } else {
+                    recovered.insert(item.id.clone(), item);
+                }
+            }
+        }
+
+        let engine = Self {
+            client: Client::builder()
+                .connect_timeout(Duration::from_secs(20))
+                .user_agent("DownloadX Ultimate/0.1.0")
+                .build()
+                .map_err(|e| format!("Cannot initialize HTTP client: {e}"))?,
+            downloads: Arc::new(Mutex::new(recovered)),
+            cancellations: Arc::new(Mutex::new(HashMap::new())),
+            database: Arc::new(Mutex::new(database)),
+        };
+
+        let ids = engine
+            .downloads
+            .lock()
+            .map_err(|_| "Download history is unavailable.".to_string())?
+            .values()
+            .filter(|item| item.state == DownloadState::Interrupted)
+            .map(|item| item.id.clone())
+            .collect::<Vec<_>>();
+        for id in ids {
+            engine.persist(&id)?;
+        }
+
+        Ok(engine)
     }
 
     pub fn list(&self) -> Vec<DownloadSummary> {
-        let mut items = self.downloads.lock().map(|m| m.values().cloned().collect::<Vec<_>>()).unwrap_or_default();
-        items.sort_by(|a,b| a.file_name.to_lowercase().cmp(&b.file_name.to_lowercase()));
+        let mut items = self
+            .downloads
+            .lock()
+            .map(|m| m.values().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        items.sort_by(|a, b| b.file_name.to_lowercase().cmp(&a.file_name.to_lowercase()));
         items
     }
 
@@ -29,25 +111,54 @@ impl DownloadEngine {
             return Err("Only HTTP and HTTPS downloads are supported in this milestone.".into());
         }
         let host = parsed.host_str().ok_or("The URL has no valid host.")?.to_string();
-        let segment = parsed.path_segments().and_then(|parts| parts.filter(|p| !p.is_empty()).last()).unwrap_or("download.bin");
+        let segment = parsed
+            .path_segments()
+            .and_then(|parts| parts.filter(|p| !p.is_empty()).last())
+            .unwrap_or("download.bin");
         let file_name = safe_file_name(segment);
-        if destination.trim().is_empty() { return Err("Choose a destination folder first.".into()); }
+        if destination.trim().is_empty() {
+            return Err("Choose a destination folder first.".into());
+        }
         let directory = PathBuf::from(destination.trim());
         let id = Uuid::new_v4().to_string();
         let item = DownloadSummary {
-            id: id.clone(), file_name, source_host: host, destination: directory.display().to_string(),
-            state: DownloadState::Connecting, progress: 0.0, downloaded_bytes: 0,
-            total_bytes: None, bytes_per_second: 0, connections: 1,
+            id: id.clone(),
+            file_name,
+            source_host: host,
+            destination: directory.display().to_string(),
+            state: DownloadState::Connecting,
+            progress: 0.0,
+            downloaded_bytes: 0,
+            total_bytes: None,
+            bytes_per_second: 0,
+            connections: 1,
         };
-        self.downloads.lock().map_err(|_| "Download state is unavailable.".to_string())?.insert(id.clone(), item);
+        self.downloads
+            .lock()
+            .map_err(|_| "Download state is unavailable.".to_string())?
+            .insert(id.clone(), item);
+        if let Err(error) = self.persist(&id) {
+            if let Ok(mut items) = self.downloads.lock() {
+                items.remove(&id);
+            }
+            return Err(error);
+        }
+
         let cancellation = CancellationToken::new();
-        if let Ok(mut tasks) = self.cancellations.lock() { tasks.insert(id.clone(), cancellation.clone()); }
+        if let Ok(mut tasks) = self.cancellations.lock() {
+            tasks.insert(id.clone(), cancellation.clone());
+        }
         let engine = self.clone();
         let task_id = id.clone();
         tauri::async_runtime::spawn(async move {
-            match engine.transfer(task_id.clone(), raw_url, directory, cancellation).await {
+            match engine
+                .transfer(task_id.clone(), raw_url, directory, cancellation)
+                .await
+            {
                 Ok(()) => engine.set_state(&task_id, DownloadState::Completed),
-                Err(error) if error == "__DOWNLOADX_CANCELLED__" => engine.set_state(&task_id, DownloadState::Cancelled),
+                Err(error) if error == "__DOWNLOADX_CANCELLED__" => {
+                    engine.set_state(&task_id, DownloadState::Cancelled)
+                }
                 Err(_) => engine.set_state(&task_id, DownloadState::Failed),
             }
         });
@@ -55,38 +166,108 @@ impl DownloadEngine {
     }
 
     pub fn cancel(&self, id: &str) -> Result<(), String> {
-        let state = self.downloads.lock().map_err(|_| "Download state is unavailable.")?
-            .get(id).map(|item| item.state);
+        let state = self
+            .downloads
+            .lock()
+            .map_err(|_| "Download state is unavailable.")?
+            .get(id)
+            .map(|item| item.state);
         match state {
-            Some(DownloadState::Connecting | DownloadState::Downloading) => {},
-            Some(DownloadState::Completed) => return Err("This download has already completed.".into()),
-            Some(DownloadState::Cancelled) => return Err("This download is already cancelled.".into()),
+            Some(DownloadState::Connecting | DownloadState::Downloading) => {}
+            Some(DownloadState::Completed) => {
+                return Err("This download has already completed.".into())
+            }
+            Some(DownloadState::Cancelled) => {
+                return Err("This download is already cancelled.".into())
+            }
             Some(DownloadState::Failed) => return Err("This download has already failed.".into()),
             Some(_) => return Err("This download cannot be cancelled in its current state.".into()),
             None => return Err("Download not found.".into()),
         }
-        let tasks = self.cancellations.lock().map_err(|_| "Download controls are unavailable.")?;
+        let tasks = self
+            .cancellations
+            .lock()
+            .map_err(|_| "Download controls are unavailable.")?;
         let token = tasks.get(id).ok_or("Download task is no longer active.")?;
         token.cancel();
         Ok(())
     }
 
+    fn persist(&self, id: &str) -> Result<(), String> {
+        let snapshot = self
+            .downloads
+            .lock()
+            .map_err(|_| "Download state is unavailable.".to_string())?
+            .get(id)
+            .cloned()
+            .ok_or_else(|| "Download history item no longer exists.".to_string())?;
+        let payload = serde_json::to_string(&snapshot)
+            .map_err(|e| format!("Cannot serialize download history: {e}"))?;
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        self.database
+            .lock()
+            .map_err(|_| "Download history database is unavailable.".to_string())?
+            .execute(
+                "INSERT INTO downloads (id, payload, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at",
+                params![snapshot.id, payload, timestamp],
+            )
+            .map_err(|e| format!("Cannot save download history: {e}"))?;
+        Ok(())
+    }
+
     fn set_state(&self, id: &str, state: DownloadState) {
-        if let Ok(mut map) = self.downloads.lock() { if let Some(item) = map.get_mut(id) { item.state = state; if state == DownloadState::Completed { item.progress = 1.0; item.bytes_per_second = 0; } } }
-        if matches!(state, DownloadState::Completed | DownloadState::Cancelled | DownloadState::Failed) {
-            if let Ok(mut tasks) = self.cancellations.lock() { tasks.remove(id); }
+        if let Ok(mut map) = self.downloads.lock() {
+            if let Some(item) = map.get_mut(id) {
+                item.state = state;
+                if state == DownloadState::Completed {
+                    item.progress = 1.0;
+                    if let Some(total) = item.total_bytes {
+                        item.downloaded_bytes = total;
+                    }
+                }
+                item.bytes_per_second = 0;
+            }
+        }
+        let _ = self.persist(id);
+        if matches!(
+            state,
+            DownloadState::Completed | DownloadState::Cancelled | DownloadState::Failed
+        ) {
+            if let Ok(mut tasks) = self.cancellations.lock() {
+                tasks.remove(id);
+            }
         }
     }
 
-    async fn transfer(&self, id: String, url: String, directory: PathBuf, cancellation: CancellationToken) -> Result<(), String> {
+    async fn transfer(
+        &self,
+        id: String,
+        url: String,
+        directory: PathBuf,
+        cancellation: CancellationToken,
+    ) -> Result<(), String> {
         let file_name = {
-            let map = self.downloads.lock().map_err(|_| "Download state is unavailable.")?;
-            map.get(&id).ok_or("Download task no longer exists.")?.file_name.clone()
+            let map = self
+                .downloads
+                .lock()
+                .map_err(|_| "Download state is unavailable.")?;
+            map.get(&id)
+                .ok_or("Download task no longer exists.")?
+                .file_name
+                .clone()
         };
-        fs::create_dir_all(&directory).await.map_err(|e| format!("Cannot create destination folder: {e}"))?;
+        fs::create_dir_all(&directory)
+            .await
+            .map_err(|e| format!("Cannot create destination folder: {e}"))?;
         let final_path = directory.join(&file_name);
         if fs::try_exists(&final_path).await.unwrap_or(false) {
-            return Err(format!("A file named {file_name} already exists in the destination folder."));
+            return Err(format!(
+                "A file named {file_name} already exists in the destination folder."
+            ));
         }
         let temporary_path = directory.join(format!(".downloadx-{id}.part"));
         let result = async {
@@ -94,56 +275,120 @@ impl DownloadEngine {
                 _ = cancellation.cancelled() => return Err("__DOWNLOADX_CANCELLED__".into()),
                 result = self.client.get(&url).send() => result.map_err(|e| format!("Connection failed: {e}"))?,
             };
-            if !response.status().is_success() { return Err(format!("Server returned HTTP {}.", response.status().as_u16())); }
+            if !response.status().is_success() {
+                return Err(format!("Server returned HTTP {}.", response.status().as_u16()));
+            }
             let total = response.content_length();
             if let Ok(mut map) = self.downloads.lock() {
-                if let Some(item) = map.get_mut(&id) { item.state = DownloadState::Downloading; item.total_bytes = total; }
+                if let Some(item) = map.get_mut(&id) {
+                    item.state = DownloadState::Downloading;
+                    item.total_bytes = total;
+                }
             }
-            let mut file = OpenOptions::new().write(true).create_new(true).open(&temporary_path)
-                .await.map_err(|e| format!("Cannot create temporary file: {e}"))?;
+            self.persist(&id)?;
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temporary_path)
+                .await
+                .map_err(|e| format!("Cannot create temporary file: {e}"))?;
             let mut stream = response.bytes_stream();
             let started = Instant::now();
+            let mut last_persist = Instant::now();
             let mut received: u64 = 0;
             loop {
                 let next = tokio::select! {
                     _ = cancellation.cancelled() => { drop(file); return Err("__DOWNLOADX_CANCELLED__".into()); },
                     value = stream.next() => value,
                 };
-                let Some(next) = next else { break; };
+                let Some(next) = next else {
+                    break;
+                };
                 let chunk = next.map_err(|e| format!("Transfer interrupted: {e}"))?;
-                file.write_all(&chunk).await.map_err(|e| format!("Disk write failed: {e}"))?;
+                file.write_all(&chunk)
+                    .await
+                    .map_err(|e| format!("Disk write failed: {e}"))?;
                 received = received.saturating_add(chunk.len() as u64);
                 if let Ok(mut map) = self.downloads.lock() {
                     if let Some(item) = map.get_mut(&id) {
                         item.downloaded_bytes = received;
-                        item.progress = total.filter(|n| *n > 0).map(|n| (received as f64 / n as f64).clamp(0.0,1.0)).unwrap_or(0.0);
-                        item.bytes_per_second = (received as f64 / started.elapsed().as_secs_f64().max(0.001)) as u64;
+                        item.progress = total
+                            .filter(|n| *n > 0)
+                            .map(|n| (received as f64 / n as f64).clamp(0.0, 1.0))
+                            .unwrap_or(0.0);
+                        item.bytes_per_second =
+                            (received as f64 / started.elapsed().as_secs_f64().max(0.001)) as u64;
                     }
                 }
+                if last_persist.elapsed() >= Duration::from_secs(1) {
+                    self.persist(&id)?;
+                    last_persist = Instant::now();
+                }
             }
-            file.flush().await.map_err(|e| format!("Disk flush failed: {e}"))?;
-            file.sync_all().await.map_err(|e| format!("Could not sync downloaded file: {e}"))?;
+            file.flush()
+                .await
+                .map_err(|e| format!("Disk flush failed: {e}"))?;
+            file.sync_all()
+                .await
+                .map_err(|e| format!("Could not sync downloaded file: {e}"))?;
             drop(file);
-            if let Some(expected) = total { if received != expected { return Err(format!("Incomplete transfer: received {received} of {expected} bytes.")); } }
-            if fs::try_exists(&final_path).await.unwrap_or(false) { return Err("Destination file appeared during download; refusing to overwrite it.".into()); }
-            fs::rename(&temporary_path, &final_path).await.map_err(|e| format!("Could not finalize download: {e}"))?;
+            if let Some(expected) = total {
+                if received != expected {
+                    return Err(format!(
+                        "Incomplete transfer: received {received} of {expected} bytes."
+                    ));
+                }
+            }
+            if fs::try_exists(&final_path).await.unwrap_or(false) {
+                return Err(
+                    "Destination file appeared during download; refusing to overwrite it."
+                        .into(),
+                );
+            }
+            fs::rename(&temporary_path, &final_path)
+                .await
+                .map_err(|e| format!("Could not finalize download: {e}"))?;
             Ok::<(), String>(())
-        }.await;
-        if result.is_err() { let _ = fs::remove_file(&temporary_path).await; }
+        }
+        .await;
+        if result.is_err() {
+            let _ = fs::remove_file(&temporary_path).await;
+        }
         result?;
         Ok(())
     }
 }
 
 fn safe_file_name(raw: &str) -> String {
-    let cleaned: String = raw.chars().map(|c| if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') { '_' } else { c }).collect();
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+            {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
     let trimmed = cleaned.trim_matches(|c: char| c == ' ' || c == '.');
-    if trimmed.is_empty() { "download.bin".into() } else { trimmed.chars().take(180).collect() }
+    if trimmed.is_empty() {
+        "download.bin".into()
+    } else {
+        trimmed.chars().take(180).collect()
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::safe_file_name;
+    use super::{safe_file_name, DownloadEngine};
+    use downloadx_core::{DownloadState, DownloadSummary};
+    use std::{path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
+
+    fn temporary_database() -> PathBuf {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!("downloadx-test-{stamp}.sqlite3"))
+    }
 
     #[test]
     fn sanitizes_windows_unsafe_filename_characters() {
@@ -153,5 +398,64 @@ mod tests {
     #[test]
     fn uses_fallback_for_empty_filename() {
         assert_eq!(safe_file_name("..."), "download.bin");
+    }
+
+    #[test]
+    fn persists_and_restores_download_history() {
+        let path = temporary_database();
+        let engine = DownloadEngine::new(path.clone()).unwrap();
+        let item = DownloadSummary {
+            id: "history-test".into(),
+            file_name: "archive.zip".into(),
+            source_host: "example.com".into(),
+            destination: "C:/Downloads".into(),
+            state: DownloadState::Completed,
+            progress: 1.0,
+            downloaded_bytes: 2048,
+            total_bytes: Some(2048),
+            bytes_per_second: 0,
+            connections: 1,
+        };
+        engine.downloads.lock().unwrap().insert(item.id.clone(), item);
+        engine.persist("history-test").unwrap();
+        drop(engine);
+
+        let restored = DownloadEngine::new(path.clone()).unwrap();
+        let items = restored.list();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].file_name, "archive.zip");
+        assert_eq!(items[0].state, DownloadState::Completed);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("sqlite3-shm"));
+        let _ = std::fs::remove_file(path.with_extension("sqlite3-wal"));
+    }
+
+    #[test]
+    fn marks_in_progress_downloads_interrupted_after_restart() {
+        let path = temporary_database();
+        let engine = DownloadEngine::new(path.clone()).unwrap();
+        let item = DownloadSummary {
+            id: "interrupted-test".into(),
+            file_name: "partial.zip".into(),
+            source_host: "example.com".into(),
+            destination: "C:/Downloads".into(),
+            state: DownloadState::Downloading,
+            progress: 0.4,
+            downloaded_bytes: 400,
+            total_bytes: Some(1000),
+            bytes_per_second: 100,
+            connections: 1,
+        };
+        engine.downloads.lock().unwrap().insert(item.id.clone(), item);
+        engine.persist("interrupted-test").unwrap();
+        drop(engine);
+
+        let restored = DownloadEngine::new(path.clone()).unwrap();
+        let item = restored.list().into_iter().next().unwrap();
+        assert_eq!(item.state, DownloadState::Interrupted);
+        assert_eq!(item.bytes_per_second, 0);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("sqlite3-shm"));
+        let _ = std::fs::remove_file(path.with_extension("sqlite3-wal"));
     }
 }

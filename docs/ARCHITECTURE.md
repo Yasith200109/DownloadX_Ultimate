@@ -8,7 +8,7 @@ Windows-first desktop application. The UI is a client of the engine; it must nev
 3. Application service: validates user actions and coordinates engine, storage, and events.
 4. Rust transfer engine: HTTP transport, range planning, chunk scheduler, adaptive concurrency, retries, integrity, resume.
 5. Platform adapters: Windows network interface binding, filesystem operations, browser native messaging.
-6. SQLite persistence, migrations, and crash recovery (planned).
+6. SQLite persistence: local history, transfer snapshots, and startup recovery.
 
 ## Engine invariants
 - Commit progress only after the corresponding file write succeeds.
@@ -23,6 +23,10 @@ Windows-first desktop application. The UI is a client of the engine; it must nev
 ## Multi-network
 Bandwidth aggregation requires independent upstream connections and per-socket/interface binding. Wi-Fi and Ethernet connected to the same upstream router do not create extra ISP bandwidth. This is a Windows-specific engineering milestone, not a UI-only feature.
 
-Current implementation: the desktop shell and dashboard are connected to a Rust HTTP/HTTPS single-stream transfer engine. Transfers stream into unique temporary files, update live progress, validate Content-Length when supplied, sync to disk, and atomically finalize without overwriting an existing destination. Active transfers can be cancelled during connection setup or streaming; incomplete temporary files are removed. Download metadata is currently held in memory only.
+## Current implementation
+The desktop shell and dashboard are connected to a Rust HTTP/HTTPS single-stream transfer engine. Transfers stream into unique temporary files, update live progress, validate Content-Length when supplied, sync to disk, and finalize without overwriting an existing destination. Active transfers can be cancelled during connection setup or streaming; incomplete temporary files are removed.
 
-Not yet implemented: pause/resume, persistent history, segmented/multi-connection transfers, browser integration, and multi-interface routing. These remain separate milestones and must not be represented as available features.
+Download metadata is stored locally in SQLite under the Tauri application data directory. The database uses WAL journaling and full synchronous commits. Transfer snapshots are written when a download is created, when its state changes, and at a throttled interval during transfer. On startup, downloads previously marked Connecting, Downloading, or Paused are recovered as Interrupted; this is history recovery, not byte-range resume.
+
+## Not yet implemented
+Pause/resume, ETag / Last-Modified validation, segmented/multi-connection transfers, browser integration, and multi-interface routing remain separate milestones and must not be represented as available features.

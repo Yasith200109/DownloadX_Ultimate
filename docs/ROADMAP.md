@@ -5,15 +5,17 @@ A feature is complete only when implemented, automatically tested, and documente
 - [x] Tauri 2 + React + TypeScript workspace
 - [x] Rust transfer-domain crate
 - [x] Initial dashboard shell and visual design system
-- [ ] Windows CI build and first runnable artifact
-- [ ] Architecture decisions and license selection
+- [x] Windows CI build and runnable installer artifact
+- [x] Architecture decisions documented
 
 ## M1 — Reliable HTTP downloads
-- [ ] URL validation and safe destination selection
+- [x] URL validation and safe destination selection
+- [x] Single-stream HTTP transfer
+- [x] Temporary-file and finalization flow
+- [x] Cancel during connection and transfer
+- [x] SQLite download history and startup interruption recovery
 - [ ] Server capability probing and range fallbacks
-- [ ] Single-stream HTTP transfer
-- [ ] Temporary-file and atomic-finalization flow
-- [ ] Pause, resume, cancel
+- [ ] Pause, resume
 - [ ] ETag / Last-Modified validation
 - [ ] Retry policy, timeouts, redirect handling
 - [ ] Integration tests against controllable local HTTP server
@@ -23,7 +25,7 @@ A feature is complete only when implemented, automatically tested, and documente
 - [ ] Shared work queue and adaptive stream controller
 - [ ] Per-host and global connection budgets
 - [ ] Slow-chunk detection and bounded hedging
-- [ ] Disk backpressure monitoring and crash-safe persistence
+- [ ] Disk backpressure monitoring and crash-safe chunk persistence
 - [ ] Benchmarks at 1 / 2 / 4 / 8 / 16 / 32 connections
 
 ## M3 — IDM-style workflows
