@@ -24,7 +24,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "msi"],
+    "targets": ["nsis"],
     "shortDescription": "Intelligent downloads. Beautifully managed.",
     "category": "Utility"
   }
