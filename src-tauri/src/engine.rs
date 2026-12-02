@@ -3,12 +3,12 @@ use futures_util::StreamExt;
 use reqwest::Client;
 use rusqlite::{params, Connection};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::{fs, fs::OpenOptions, io::AsyncWriteExt};
+use tokio::{fs, fs::OpenOptions, io::{AsyncSeekExt, AsyncWriteExt}};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 use uuid::Uuid;
@@ -18,6 +18,7 @@ pub struct DownloadEngine {
     client: Client,
     downloads: Arc<Mutex<HashMap<String, DownloadSummary>>>,
     cancellations: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    pause_requests: Arc<Mutex<HashSet<String>>>,
     database: Arc<Mutex<Connection>>,
 }
 
@@ -77,6 +78,7 @@ impl DownloadEngine {
                 .map_err(|e| format!("Cannot initialize HTTP client: {e}"))?,
             downloads: Arc::new(Mutex::new(recovered)),
             cancellations: Arc::new(Mutex::new(HashMap::new())),
+            pause_requests: Arc::new(Mutex::new(HashSet::new())),
             database: Arc::new(Mutex::new(database)),
         };
 
@@ -132,6 +134,9 @@ impl DownloadEngine {
             total_bytes: None,
             bytes_per_second: 0,
             connections: 1,
+            source_url: Some(raw_url.clone()),
+            etag: None,
+            last_modified: None,
         };
         self.downloads
             .lock()
@@ -156,6 +161,9 @@ impl DownloadEngine {
                 .await
             {
                 Ok(()) => engine.set_state(&task_id, DownloadState::Completed),
+                Err(error) if error == "__DOWNLOADX_PAUSED__" => {
+                    engine.set_state(&task_id, DownloadState::Paused)
+                }
                 Err(error) if error == "__DOWNLOADX_CANCELLED__" => {
                     engine.set_state(&task_id, DownloadState::Cancelled)
                 }
@@ -163,6 +171,42 @@ impl DownloadEngine {
             }
         });
         Ok(id)
+    }
+
+    pub fn pause(&self, id: &str) -> Result<(), String> {
+        let state = self.downloads.lock().map_err(|_| "Download state is unavailable.")?.get(id).map(|item| item.state);
+        match state {
+            Some(DownloadState::Connecting | DownloadState::Downloading) => {},
+            Some(_) => return Err("Only an active download can be paused.".into()),
+            None => return Err("Download not found.".into()),
+        }
+        self.pause_requests.lock().map_err(|_| "Download controls are unavailable.")?.insert(id.to_string());
+        let tasks = self.cancellations.lock().map_err(|_| "Download controls are unavailable.")?;
+        tasks.get(id).ok_or("Download task is no longer active.")?.cancel();
+        Ok(())
+    }
+
+    pub fn resume(&self, id: &str) -> Result<(), String> {
+        let item = self.downloads.lock().map_err(|_| "Download state is unavailable.")?.get(id).cloned().ok_or("Download not found.")?;
+        if !matches!(item.state, DownloadState::Paused | DownloadState::Interrupted) {
+            return Err("Only paused or interrupted downloads can be resumed.".into());
+        }
+        let url = item.source_url.clone().ok_or("This history item has no saved source URL and cannot be resumed.")?;
+        let directory = PathBuf::from(&item.destination);
+        if let Ok(mut map) = self.downloads.lock() { if let Some(value) = map.get_mut(id) { value.state = DownloadState::Connecting; value.bytes_per_second = 0; } }
+        self.persist(id)?;
+        let token = CancellationToken::new();
+        self.cancellations.lock().map_err(|_| "Download controls are unavailable.")?.insert(id.to_string(), token.clone());
+        let engine = self.clone(); let task_id = id.to_string();
+        tauri::async_runtime::spawn(async move {
+            match engine.transfer(task_id.clone(), url, directory, token).await {
+                Ok(()) => engine.set_state(&task_id, DownloadState::Completed),
+                Err(error) if error == "__DOWNLOADX_PAUSED__" => engine.set_state(&task_id, DownloadState::Paused),
+                Err(error) if error == "__DOWNLOADX_CANCELLED__" => engine.set_state(&task_id, DownloadState::Cancelled),
+                Err(_) => engine.set_state(&task_id, DownloadState::Failed),
+            }
+        });
+        Ok(())
     }
 
     pub fn cancel(&self, id: &str) -> Result<(), String> {
@@ -235,7 +279,7 @@ impl DownloadEngine {
         let _ = self.persist(id);
         if matches!(
             state,
-            DownloadState::Completed | DownloadState::Cancelled | DownloadState::Failed
+            DownloadState::Completed | DownloadState::Cancelled | DownloadState::Failed | DownloadState::Paused
         ) {
             if let Ok(mut tasks) = self.cancellations.lock() {
                 tasks.remove(id);
@@ -250,113 +294,121 @@ impl DownloadEngine {
         directory: PathBuf,
         cancellation: CancellationToken,
     ) -> Result<(), String> {
-        let file_name = {
-            let map = self
-                .downloads
-                .lock()
-                .map_err(|_| "Download state is unavailable.")?;
-            map.get(&id)
-                .ok_or("Download task no longer exists.")?
-                .file_name
-                .clone()
+        let (file_name, saved_etag, saved_modified) = {
+            let map = self.downloads.lock().map_err(|_| "Download state is unavailable.")?;
+            let item = map.get(&id).ok_or("Download task no longer exists.")?;
+            (item.file_name.clone(), item.etag.clone(), item.last_modified.clone())
         };
-        fs::create_dir_all(&directory)
-            .await
-            .map_err(|e| format!("Cannot create destination folder: {e}"))?;
+        fs::create_dir_all(&directory).await.map_err(|e| format!("Cannot create destination folder: {e}"))?;
         let final_path = directory.join(&file_name);
         if fs::try_exists(&final_path).await.unwrap_or(false) {
-            return Err(format!(
-                "A file named {file_name} already exists in the destination folder."
-            ));
+            return Err(format!("A file named {file_name} already exists in the destination folder."));
         }
         let temporary_path = directory.join(format!(".downloadx-{id}.part"));
         let result = async {
+            let offset = match fs::metadata(&temporary_path).await {
+                Ok(meta) => meta.len(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+                Err(error) => return Err(format!("Cannot inspect partial download: {error}")),
+            };
+            let mut request = self.client.get(&url);
+            if offset > 0 {
+                request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
+                if let Some(validator) = saved_etag.as_ref().or(saved_modified.as_ref()) {
+                    request = request.header(reqwest::header::IF_RANGE, validator);
+                }
+            }
             let response = tokio::select! {
                 _ = cancellation.cancelled() => return Err("__DOWNLOADX_CANCELLED__".into()),
-                result = self.client.get(&url).send() => result.map_err(|e| format!("Connection failed: {e}"))?,
+                result = request.send() => result.map_err(|e| format!("Connection failed: {e}"))?,
             };
-            if !response.status().is_success() {
-                return Err(format!("Server returned HTTP {}.", response.status().as_u16()));
+            let status = response.status();
+            let mut append = false;
+            let total;
+            if offset > 0 && status == reqwest::StatusCode::PARTIAL_CONTENT {
+                let range = response.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).ok_or("Server omitted Content-Range while resuming.")?;
+                let (start, end, full) = parse_content_range(range).ok_or("Server returned an invalid Content-Range while resuming.")?;
+                if start != offset || end < start || full <= end {
+                    return Err("Server returned a mismatched byte range; partial data was preserved.".into());
+                }
+                let response_etag = response.headers().get(reqwest::header::ETAG).and_then(|v| v.to_str().ok());
+                let response_modified = response.headers().get(reqwest::header::LAST_MODIFIED).and_then(|v| v.to_str().ok());
+                if saved_etag.as_deref().is_some_and(|v| response_etag.is_some_and(|n| n != v))
+                    || saved_modified.as_deref().is_some_and(|v| response_modified.is_some_and(|n| n != v)) {
+                    return Err("The remote file changed; partial data was preserved and cannot be safely appended.".into());
+                }
+                total = Some(full);
+                append = true;
+            } else if offset > 0 && status == reqwest::StatusCode::OK {
+                // If-Range failed or the server ignored Range: safely restart from byte zero.
+                total = response.content_length();
+            } else {
+                if !status.is_success() {
+                    return Err(format!("Server returned HTTP {}.", status.as_u16()));
+                }
+                total = response.content_length();
             }
-            let total = response.content_length();
             if let Ok(mut map) = self.downloads.lock() {
                 if let Some(item) = map.get_mut(&id) {
                     item.state = DownloadState::Downloading;
                     item.total_bytes = total;
+                    item.etag = response.headers().get(reqwest::header::ETAG).and_then(|v| v.to_str().ok()).map(str::to_owned).or(item.etag.clone());
+                    item.last_modified = response.headers().get(reqwest::header::LAST_MODIFIED).and_then(|v| v.to_str().ok()).map(str::to_owned).or(item.last_modified.clone());
+                    if !append { item.downloaded_bytes = 0; }
                 }
             }
             self.persist(&id)?;
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temporary_path)
-                .await
-                .map_err(|e| format!("Cannot create temporary file: {e}"))?;
+            let mut options = OpenOptions::new();
+            options.write(true).create(true);
+            if append { options.append(true); } else { options.truncate(true); }
+            let mut file = options.open(&temporary_path).await.map_err(|e| format!("Cannot open temporary file: {e}"))?;
             let mut stream = response.bytes_stream();
             let started = Instant::now();
             let mut last_persist = Instant::now();
-            let mut received: u64 = 0;
+            let mut received = if append { offset } else { 0 };
             loop {
                 let next = tokio::select! {
-                    _ = cancellation.cancelled() => { drop(file); return Err("__DOWNLOADX_CANCELLED__".into()); },
+                    _ = cancellation.cancelled() => {
+                        file.flush().await.map_err(|e| format!("Cannot flush paused download: {e}"))?;
+                        file.sync_all().await.map_err(|e| format!("Cannot sync paused download: {e}"))?;
+                        drop(file);
+                        let requested_pause = self.pause_requests.lock().map(|mut set| set.remove(&id)).unwrap_or(false);
+                        return Err(if requested_pause { "__DOWNLOADX_PAUSED__".into() } else { "__DOWNLOADX_CANCELLED__".into() });
+                    },
                     value = stream.next() => value,
                 };
-                let Some(next) = next else {
-                    break;
-                };
+                let Some(next) = next else { break; };
                 let chunk = next.map_err(|e| format!("Transfer interrupted: {e}"))?;
-                file.write_all(&chunk)
-                    .await
-                    .map_err(|e| format!("Disk write failed: {e}"))?;
+                file.write_all(&chunk).await.map_err(|e| format!("Disk write failed: {e}"))?;
                 received = received.saturating_add(chunk.len() as u64);
                 if let Ok(mut map) = self.downloads.lock() {
                     if let Some(item) = map.get_mut(&id) {
                         item.downloaded_bytes = received;
-                        item.progress = total
-                            .filter(|n| *n > 0)
-                            .map(|n| (received as f64 / n as f64).clamp(0.0, 1.0))
-                            .unwrap_or(0.0);
-                        item.bytes_per_second =
-                            (received as f64 / started.elapsed().as_secs_f64().max(0.001)) as u64;
+                        item.progress = total.filter(|n| *n > 0).map(|n| (received as f64 / n as f64).clamp(0.0, 1.0)).unwrap_or(0.0);
+                        item.bytes_per_second = (received.saturating_sub(if append { offset } else { 0 }) as f64 / started.elapsed().as_secs_f64().max(0.001)) as u64;
                     }
                 }
-                if last_persist.elapsed() >= Duration::from_secs(1) {
-                    self.persist(&id)?;
-                    last_persist = Instant::now();
-                }
+                if last_persist.elapsed() >= Duration::from_secs(1) { self.persist(&id)?; last_persist = Instant::now(); }
             }
-            file.flush()
-                .await
-                .map_err(|e| format!("Disk flush failed: {e}"))?;
-            file.sync_all()
-                .await
-                .map_err(|e| format!("Could not sync downloaded file: {e}"))?;
+            file.flush().await.map_err(|e| format!("Disk flush failed: {e}"))?;
+            file.sync_all().await.map_err(|e| format!("Could not sync downloaded file: {e}"))?;
             drop(file);
             if let Some(expected) = total {
-                if received != expected {
-                    return Err(format!(
-                        "Incomplete transfer: received {received} of {expected} bytes."
-                    ));
-                }
+                if received != expected { return Err(format!("Incomplete transfer: received {received} of {expected} bytes.")); }
             }
             if fs::try_exists(&final_path).await.unwrap_or(false) {
-                return Err(
-                    "Destination file appeared during download; refusing to overwrite it."
-                        .into(),
-                );
+                return Err("Destination file appeared during download; refusing to overwrite it.".into());
             }
-            fs::rename(&temporary_path, &final_path)
-                .await
-                .map_err(|e| format!("Could not finalize download: {e}"))?;
+            fs::rename(&temporary_path, &final_path).await.map_err(|e| format!("Could not finalize download: {e}"))?;
             Ok::<(), String>(())
-        }
-        .await;
-        if result.is_err() {
+        }.await;
+        if result.is_err() && result.as_ref().err().is_some_and(|e| e != "__DOWNLOADX_PAUSED__") {
             let _ = fs::remove_file(&temporary_path).await;
         }
         result?;
         Ok(())
     }
+
 }
 
 fn safe_file_name(raw: &str) -> String {
@@ -415,6 +467,9 @@ mod tests {
             total_bytes: Some(2048),
             bytes_per_second: 0,
             connections: 1,
+            source_url: None,
+            etag: None,
+            last_modified: None,
         };
         engine.downloads.lock().unwrap().insert(item.id.clone(), item);
         engine.persist("history-test").unwrap();
@@ -445,6 +500,9 @@ mod tests {
             total_bytes: Some(1000),
             bytes_per_second: 100,
             connections: 1,
+            source_url: None,
+            etag: None,
+            last_modified: None,
         };
         engine.downloads.lock().unwrap().insert(item.id.clone(), item);
         engine.persist("interrupted-test").unwrap();
