@@ -390,7 +390,7 @@ mod tests {
                         let count = socket.read(&mut buffer).await.unwrap();
                         if count == 0 { return; }
                         request.extend_from_slice(&buffer[..count]);
-                        if request.windows(4).any(|window| window == b"\\r\\n\\r\\n") { break; }
+                        if request.windows(4).any(|window| window == b"\r\n\r\n") { break; }
                     }
                     let request = String::from_utf8_lossy(&request);
                     let range_line = request.lines()
@@ -405,7 +405,7 @@ mod tests {
                     sleep(std::time::Duration::from_millis(40)).await;
                     let chunk = &body[start..=end];
                     let header = format!(
-                        "HTTP/1.1 206 Partial Content\\r\\nContent-Length: {}\\r\\nContent-Range: bytes {}-{}/{}\\r\\nETag: \\"stable-v1\\"\\r\\nConnection: close\\r\\n\\r\\n",
+                        "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nETag: \"stable-v1\"\r\nConnection: close\r\n\r\n",
                         chunk.len(), start, end, body.len()
                     );
                     socket.write_all(header.as_bytes()).await.unwrap();
@@ -428,7 +428,7 @@ mod tests {
             "integration-test",
             TOTAL as u64,
             4,
-            Some("\\"stable-v1\\""),
+            Some("\"stable-v1\""),
             None,
             tokio_util::sync::CancellationToken::new(),
         ).await.unwrap();
