@@ -16,8 +16,9 @@ A feature is complete only when implemented, automatically tested, and documente
 - [x] SQLite download history and startup interruption recovery
 - [x] HTTP capability probe with verified byte-range response and redirect metadata
 - [x] UI integration for link inspection
-- [ ] Pause, resume with retained partial files
-- [ ] ETag / Last-Modified validation before continuation
+- [x] Pause, resume with retained partial files (initial HTTP implementation)
+- [x] ETag / Last-Modified validation before continuation (If-Range + response checks)
+- [ ] Crash-recovery end-to-end test with a real partial file and server
 - [ ] Retry policy, timeouts and explicit redirect handling
 - [ ] Integration tests against controllable local HTTP server
 

@@ -13,8 +13,15 @@ Implemented and covered by the current CI suite:
 
 Latest verified CI: Windows frontend build, Rust workspace tests, desktop application build and installer artifact upload all passed in workflow run #24.
 
+Implemented in the current development branch (pending CI and integration verification):
+- Pause action cancels the active stream while flushing and syncing the partial file.
+- Resume action restores the saved source URL and sends a byte-range request from the partial file size.
+- Resume requests use If-Range with the saved ETag or Last-Modified validator.
+- A resumed response must be 206 with a parseable Content-Range starting at the exact local offset; a 200 response safely restarts from byte zero rather than appending.
+- Paused partial files are retained; the UI exposes Pause and Resume actions. Startup still recovers active transfers as Interrupted, which can be resumed when the partial file and saved metadata are present.
+
 Not implemented yet:
-- True pause/resume and validator-checked continuation.
+- Automated end-to-end tests for pause/resume, validator changes and process restart.
 - Segmented downloads and adaptive connection scheduling.
 - Browser extensions, media/site grabbers, torrent support and network-interface routing.
 

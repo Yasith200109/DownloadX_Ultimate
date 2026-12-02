@@ -440,13 +440,26 @@ fn safe_file_name(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{safe_file_name, DownloadEngine};
+    use super::{parse_content_range, safe_file_name, DownloadEngine};
     use downloadx_core::{DownloadState, DownloadSummary};
     use std::{path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
 
     fn temporary_database() -> PathBuf {
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         std::env::temp_dir().join(format!("downloadx-test-{stamp}.sqlite3"))
+    }
+
+    #[test]
+    fn parses_valid_content_range_for_resume() {
+        assert_eq!(parse_content_range("bytes 500-999/2000"), Some((500, 999, 2000)));
+        assert_eq!(parse_content_range("bytes 0-0/1"), Some((0, 0, 1)));
+    }
+
+    #[test]
+    fn rejects_invalid_content_range_for_resume() {
+        assert_eq!(parse_content_range("bytes 500-999/*"), None);
+        assert_eq!(parse_content_range("items 500-999/2000"), None);
+        assert_eq!(parse_content_range("bytes 9-2/2000"), Some((9, 2, 2000)));
     }
 
     #[test]
