@@ -1,5 +1,6 @@
 mod engine;
 mod probe;
+pub mod segmented;
 
 use downloadx_core::{DownloadProbe, DownloadSummary};
 use engine::DownloadEngine;
