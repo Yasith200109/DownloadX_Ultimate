@@ -188,8 +188,8 @@ impl DownloadEngine {
 
     pub fn resume(&self, id: &str) -> Result<(), String> {
         let item = self.downloads.lock().map_err(|_| "Download state is unavailable.")?.get(id).cloned().ok_or("Download not found.")?;
-        if !matches!(item.state, DownloadState::Paused | DownloadState::Interrupted) {
-            return Err("Only paused or interrupted downloads can be resumed.".into());
+        if !matches!(item.state, DownloadState::Paused | DownloadState::Interrupted | DownloadState::Failed) {
+            return Err("Only paused, interrupted or failed downloads can be resumed.".into());
         }
         let url = item.source_url.clone().ok_or("This history item has no saved source URL and cannot be resumed.")?;
         let directory = PathBuf::from(&item.destination);
@@ -227,6 +227,10 @@ impl DownloadEngine {
             Some(DownloadState::Failed) => return Err("This download has already failed.".into()),
             Some(_) => return Err("This download cannot be cancelled in its current state.".into()),
             None => return Err("Download not found.".into()),
+        }
+        // A user cancel must win over a queued pause request.
+        if let Ok(mut pauses) = self.pause_requests.lock() {
+            pauses.remove(id);
         }
         let tasks = self
             .cancellations
@@ -408,7 +412,9 @@ impl DownloadEngine {
             fs::rename(&temporary_path, &final_path).await.map_err(|e| format!("Could not finalize download: {e}"))?;
             Ok::<(), String>(())
         }.await;
-        if result.is_err() && result.as_ref().err().is_some_and(|e| e != "__DOWNLOADX_PAUSED__") {
+        // Keep partial bytes after recoverable failures so users can retry.
+        // Explicit cancellation is the only action that discards partial data.
+        if result.as_ref().err().is_some_and(|e| e == "__DOWNLOADX_CANCELLED__") {
             let _ = fs::remove_file(&temporary_path).await;
         }
         result?;

@@ -84,6 +84,27 @@ mod tests {
     }
 
     #[test]
+    fn legacy_download_summary_without_resume_fields_still_deserializes() {
+        let legacy = r#"{
+            "id":"legacy",
+            "fileName":"legacy.zip",
+            "sourceHost":"example.com",
+            "destination":"Downloads",
+            "state":"completed",
+            "progress":1.0,
+            "downloadedBytes":12,
+            "totalBytes":12,
+            "bytesPerSecond":0,
+            "connections":1
+        }"#;
+        let item: DownloadSummary = serde_json::from_str(legacy).unwrap();
+        assert_eq!(item.id, "legacy");
+        assert_eq!(item.source_url, None);
+        assert_eq!(item.etag, None);
+        assert_eq!(item.last_modified, None);
+    }
+
+    #[test]
     fn interrupted_state_serializes_for_frontend() {
         assert_eq!(
             serde_json::to_string(&DownloadState::Interrupted).unwrap(),

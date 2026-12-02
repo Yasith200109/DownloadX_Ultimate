@@ -19,6 +19,9 @@ Implemented in the current development branch (pending CI and integration verifi
 - Resume requests use If-Range with the saved ETag or Last-Modified validator.
 - A resumed response must be 206 with a parseable Content-Range starting at the exact local offset; a 200 response safely restarts from byte zero rather than appending.
 - Paused partial files are retained; the UI exposes Pause and Resume actions. Startup still recovers active transfers as Interrupted, which can be resumed when the partial file and saved metadata are present.
+- Recoverable transfer errors now retain the `.part` file, and Failed items expose a retry/resume action. Explicit user cancellation removes partial data.
+- Explicit cancellation clears a pending pause marker to avoid misclassifying a cancel as a pause.
+- Legacy download-history JSON without resume metadata has a backward-compatibility deserialization test.
 
 Not implemented yet:
 - Automated end-to-end tests for pause/resume, validator changes and process restart.

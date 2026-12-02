@@ -19,6 +19,8 @@ A feature is complete only when implemented, automatically tested, and documente
 - [x] Pause, resume with retained partial files (initial HTTP implementation)
 - [x] ETag / Last-Modified validation before continuation (If-Range + response checks)
 - [ ] Crash-recovery end-to-end test with a real partial file and server
+- [x] Preserve partial files after recoverable failures and allow retry/resume from Failed state
+- [x] Explicit cancel clears a pending pause request before cancelling
 - [ ] Retry policy, timeouts and explicit redirect handling
 - [ ] Integration tests against controllable local HTTP server
 
