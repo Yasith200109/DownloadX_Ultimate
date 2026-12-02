@@ -1,6 +1,6 @@
 # Development status
 
-## Current milestone: M1 — Reliable HTTP downloads
+## Current milestone: M2 — Segmented HTTP reliability
 
 ### Implemented and CI-verified on the development branch
 
@@ -20,11 +20,12 @@
 
 ### Latest verification
 
-Windows CI run #54 on commit `6e77e8e` passed frontend build, Rust workspace tests, Windows desktop build and installer artifact upload. The durable segmented-resume implementation is the next change and must pass a new CI run before being considered verified.
+Windows CI runs #55 and #56 passed on commit `8014292`, including frontend build, Rust workspace tests, Windows desktop build and installer artifact upload. The transient-overload retry implementation and its new local HTTP integration test are on later commits; CI run #57 is currently testing the retry implementation and run #58 is queued for the integration-test commit. Neither later commit is verified until its own run passes.
 
 ### Known limitations / next work
 
-- Segmented pause/resume implementation added: a versioned resource manifest and durable per-segment completion markers retain fully synced segments across pause/process interruption; exact-size and manifest checks reject incomplete or stale files. Explicit cancellation removes retained state. New recovery tests are included, but this change is not yet CI-verified.
+- Segmented pause/resume implementation: versioned resource manifest and durable per-segment completion markers retain fully synced segments across pause/process interruption; exact-size and manifest checks reject incomplete or stale files. Explicit cancellation removes retained state. Restart-boundary recovery integration test is included.
+- Segmented HTTP 429/5xx overload responses retry up to three attempts; bounded Retry-After delta-seconds (maximum 60 seconds) are honored and cancellation remains responsive during the wait. A local HTTP integration test now simulates HTTP 503 followed by a successful 206 range response.
 - Adaptive connection count and shared dynamic work scheduling are not implemented; segmented mode currently requests up to 8 connections. Retry-After HTTP-date values currently fall back to bounded exponential backoff; delta-seconds are supported.
 - Per-interface network binding, multi-uplink routing and failover are not implemented.
 - Browser extensions/native messaging, media downloads (yt-dlp/FFmpeg, HLS/DASH), torrent/NZB, queues/scheduler and site grabber are not implemented.

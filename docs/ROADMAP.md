@@ -21,7 +21,8 @@ A feature is complete only when implemented, automatically tested, and documente
 - [ ] Crash-recovery end-to-end test with a real partial file and server
 - [x] Preserve partial files after recoverable failures and allow retry/resume from Failed state
 - [x] Explicit cancel clears a pending pause request before cancelling
-- [ ] Retry policy, timeouts and explicit redirect handling
+- [x] Bounded retry for transient segmented 429/5xx responses with Retry-After delta-seconds support and cancellation-aware waits
+- [ ] Retry policy for single-stream transfers, HTTP-date Retry-After parsing and explicit redirect handling
 - [x] Integration tests against controllable local HTTP server
 
 ## M2 — Segmented and adaptive engine
@@ -31,6 +32,8 @@ A feature is complete only when implemented, automatically tested, and documente
 - [ ] Durable segment manifest and per-segment completion markers for pause/process recovery (implementation and recovery tests added; CI verification pending)
 - [x] Restart-boundary integration test: durable manifest + completed segment survive loss of in-memory state; resumed transfer fetches only missing ranges and verifies the assembled bytes
 - [ ] Hard process-kill test in a separate helper process, including recovery after OS-level termination
+- [x] Retry transient 429/5xx segment responses (bounded 3 attempts; Retry-After delta-seconds capped at 60 seconds)
+- [x] Integration test: HTTP 503 with Retry-After followed by successful 206 response
 - [x] Atomic segment merge and final size verification
 - [x] Live aggregate byte/progress/throughput telemetry for active segments
 - [ ] Shared work queue and adaptive stream controller

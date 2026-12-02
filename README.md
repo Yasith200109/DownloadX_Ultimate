@@ -1,8 +1,8 @@
 # DownloadX Ultimate
 
-A next-generation Windows-first download manager combining an adaptive Rust download engine, a modern desktop experience, browser integration, and advanced transfer workflows.
+A Windows-first download manager with a Rust HTTP/segmented transfer engine, a modern desktop experience, and a roadmap for browser integration and advanced transfer workflows.
 
-> Status: **Early foundation / active development.** Features described in the roadmap are planned, not yet implemented.
+> Status: **Early development / M2 segmented HTTP reliability.** See the roadmap for implemented, pending and unverified features.
 
 ## Product direction
 
