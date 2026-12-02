@@ -319,7 +319,10 @@ impl DownloadEngine {
                 }
             }
             let response = tokio::select! {
-                _ = cancellation.cancelled() => return Err("__DOWNLOADX_CANCELLED__".into()),
+                _ = cancellation.cancelled() => {
+                    let requested_pause = self.pause_requests.lock().map(|mut set| set.remove(&id)).unwrap_or(false);
+                    return Err(if requested_pause { "__DOWNLOADX_PAUSED__".into() } else { "__DOWNLOADX_CANCELLED__".into() });
+                },
                 result = request.send() => result.map_err(|e| format!("Connection failed: {e}"))?,
             };
             let status = response.status();
@@ -328,13 +331,16 @@ impl DownloadEngine {
             if offset > 0 && status == reqwest::StatusCode::PARTIAL_CONTENT {
                 let range = response.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).ok_or("Server omitted Content-Range while resuming.")?;
                 let (start, end, full) = parse_content_range(range).ok_or("Server returned an invalid Content-Range while resuming.")?;
-                if start != offset || end < start || full <= end {
+                if start != offset || end < start || full <= end || end + 1 != full {
                     return Err("Server returned a mismatched byte range; partial data was preserved.".into());
+                }
+                if response.content_length().is_some_and(|length| length != end - start + 1) {
+                    return Err("Server returned an inconsistent range length; partial data was preserved.".into());
                 }
                 let response_etag = response.headers().get(reqwest::header::ETAG).and_then(|v| v.to_str().ok());
                 let response_modified = response.headers().get(reqwest::header::LAST_MODIFIED).and_then(|v| v.to_str().ok());
-                if saved_etag.as_deref().is_some_and(|v| response_etag.is_some_and(|n| n != v))
-                    || saved_modified.as_deref().is_some_and(|v| response_modified.is_some_and(|n| n != v)) {
+                if saved_etag.as_deref().is_some_and(|v| response_etag != Some(v))
+                    || (saved_etag.is_none() && saved_modified.as_deref().is_some_and(|v| response_modified != Some(v))) {
                     return Err("The remote file changed; partial data was preserved and cannot be safely appended.".into());
                 }
                 total = Some(full);
@@ -415,7 +421,11 @@ fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
     let value = value.strip_prefix("bytes ")?;
     let (range, total) = value.split_once('/')?;
     let (start, end) = range.split_once('-')?;
-    Some((start.parse().ok()?, end.parse().ok()?, total.parse().ok()?))
+    let start: u64 = start.parse().ok()?;
+    let end: u64 = end.parse().ok()?;
+    let total: u64 = total.parse().ok()?;
+    if start > end || end >= total { return None; }
+    Some((start, end, total))
 }
 
 fn safe_file_name(raw: &str) -> String {
@@ -459,7 +469,8 @@ mod tests {
     fn rejects_invalid_content_range_for_resume() {
         assert_eq!(parse_content_range("bytes 500-999/*"), None);
         assert_eq!(parse_content_range("items 500-999/2000"), None);
-        assert_eq!(parse_content_range("bytes 9-2/2000"), Some((9, 2, 2000)));
+        assert_eq!(parse_content_range("bytes 9-2/2000"), None);
+        assert_eq!(parse_content_range("bytes 0-2000/2000"), None);
     }
 
     #[test]
