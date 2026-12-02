@@ -73,6 +73,8 @@ impl DownloadEngine {
         let engine = Self {
             client: Client::builder()
                 .connect_timeout(Duration::from_secs(20))
+                // Bound stalled reads without imposing a total-download deadline.
+                .read_timeout(Duration::from_secs(60))
                 .user_agent("DownloadX Ultimate/0.1.0")
                 .build()
                 .map_err(|e| format!("Cannot initialize HTTP client: {e}"))?,
@@ -559,4 +561,140 @@ mod tests {
         let _ = std::fs::remove_file(path.with_extension("sqlite3-shm"));
         let _ = std::fs::remove_file(path.with_extension("sqlite3-wal"));
     }
+
+    async fn test_engine(
+        file_name: &str,
+        directory: &std::path::Path,
+        source_url: String,
+        etag: Option<String>,
+    ) -> (DownloadEngine, String) {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let database = std::env::temp_dir().join(format!("downloadx-transfer-{stamp}.sqlite3"));
+        let engine = DownloadEngine::new(database).unwrap();
+        let id = format!("transfer-{stamp}");
+        let parsed = url::Url::parse(&source_url).unwrap();
+        let item = DownloadSummary {
+            id: id.clone(),
+            file_name: file_name.into(),
+            source_host: parsed.host_str().unwrap_or("localhost").into(),
+            destination: directory.display().to_string(),
+            state: DownloadState::Connecting,
+            progress: 0.0,
+            downloaded_bytes: 0,
+            total_bytes: None,
+            bytes_per_second: 0,
+            connections: 1,
+            source_url: Some(source_url),
+            etag,
+            last_modified: None,
+        };
+        engine.downloads.lock().unwrap().insert(id.clone(), item);
+        (engine, id)
+    }
+
+    async fn one_shot_http_server(
+        full_body: &'static [u8],
+        range_body: &'static [u8],
+        range_etag: &'static str,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 1024];
+            loop {
+                let count = socket.read(&mut buffer).await.unwrap();
+                if count == 0 { break; }
+                request.extend_from_slice(&buffer[..count]);
+                if request.windows(4).any(|w| w == b"\r\n\r\n") { break; }
+            }
+            let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
+            let response = if request.contains("range: bytes=3-") {
+                format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes 3-{}/6\r\nETag: {}\r\nConnection: close\r\n\r\n",
+                    range_body.len(), 2 + range_body.len(), range_etag
+                )
+            } else {
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n",
+                    full_body.len()
+                )
+            };
+            socket.write_all(response.as_bytes()).await.unwrap();
+            if request.contains("range: bytes=3-") {
+                socket.write_all(range_body).await.unwrap();
+            } else {
+                socket.write_all(full_body).await.unwrap();
+            }
+        });
+        (format!("http://{address}/sample.bin"), server)
+    }
+
+    #[tokio::test]
+    async fn transfer_downloads_a_complete_file_from_local_http_server() {
+        let directory = std::env::temp_dir().join(format!(
+            "downloadx-full-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let (url, server) = one_shot_http_server(b"abcdef", b"def", "\"v1\"").await;
+        let (engine, id) = test_engine("sample.bin", &directory, url.clone(), None).await;
+        engine.transfer(id.clone(), url, directory.clone(), CancellationToken::new()).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(std::fs::read(directory.join("sample.bin")).unwrap(), b"abcdef");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn transfer_resumes_only_with_matching_saved_validator() {
+        let directory = std::env::temp_dir().join(format!(
+            "downloadx-resume-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let (url, server) = one_shot_http_server(b"abcdef", b"def", "\"v1\"").await;
+        let (engine, id) = test_engine("sample.bin", &directory, url.clone(), Some("\"v1\"".into())).await;
+        std::fs::write(directory.join(format!(".downloadx-{id}.part")), b"abc").unwrap();
+        engine.transfer(id, url, directory.clone(), CancellationToken::new()).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(std::fs::read(directory.join("sample.bin")).unwrap(), b"abcdef");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn transfer_restarts_from_zero_when_no_validator_was_saved() {
+        let directory = std::env::temp_dir().join(format!(
+            "downloadx-restart-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let (url, server) = one_shot_http_server(b"abcdef", b"def", "\"v1\"").await;
+        let (engine, id) = test_engine("sample.bin", &directory, url.clone(), None).await;
+        std::fs::write(directory.join(format!(".downloadx-{id}.part")), b"old").unwrap();
+        engine.transfer(id, url, directory.clone(), CancellationToken::new()).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(std::fs::read(directory.join("sample.bin")).unwrap(), b"abcdef");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn transfer_preserves_partial_file_when_remote_validator_changes() {
+        let directory = std::env::temp_dir().join(format!(
+            "downloadx-validator-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let (url, server) = one_shot_http_server(b"abcdef", b"def", "\"v2\"").await;
+        let (engine, id) = test_engine("sample.bin", &directory, url.clone(), Some("\"v1\"".into())).await;
+        let partial = directory.join(format!(".downloadx-{id}.part"));
+        std::fs::write(&partial, b"abc").unwrap();
+        let result = engine.transfer(id, url, directory.clone(), CancellationToken::new()).await;
+        server.await.unwrap();
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&partial).unwrap(), b"abc");
+        assert!(!directory.join("sample.bin").exists());
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
 }
