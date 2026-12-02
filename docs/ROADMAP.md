@@ -34,6 +34,7 @@ A feature is complete only when implemented, automatically tested, and documente
 - [x] Atomic segment merge and final size verification
 - [x] Live aggregate byte/progress/throughput telemetry for active segments
 - [ ] Shared work queue and adaptive stream controller
+- [x] Retry transient 429/5xx segment responses with bounded Retry-After delta-seconds handling (3 attempts; max 60s wait)
 - [ ] Per-host and global connection budgets
 - [ ] Slow-chunk detection and bounded hedging
 - [ ] Disk backpressure monitoring

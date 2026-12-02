@@ -53,6 +53,23 @@ pub fn plan_segments(total_bytes: u64, requested_connections: u16) -> Result<Vec
     Ok(ranges)
 }
 
+
+/// Retry transient server overload responses without treating them as malformed ranges.
+/// Retry-After delta-seconds is honored (capped at 60 seconds); otherwise use bounded backoff.
+fn transient_retry_delay(headers: &HeaderMap, attempt: usize) -> std::time::Duration {
+    let retry_after = headers.get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok());
+    std::time::Duration::from_secs(retry_after.unwrap_or(0).min(60))
+        .max(std::time::Duration::from_millis(250 * (attempt as u64 + 1)))
+}
+
+fn is_transient_server_status(status: StatusCode) -> bool {
+    status == StatusCode::TOO_MANY_REQUESTS
+        || status == StatusCode::SERVICE_UNAVAILABLE
+        || status.is_server_error()
+}
+
 fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
     let value = value.trim().strip_prefix("bytes ")?;
     let (range, total) = value.split_once('/')?;
@@ -324,6 +341,20 @@ pub async fn download_segmented(
                         }
                     }
                 };
+                if is_transient_server_status(response.status()) {
+                    let status = response.status();
+                    let delay = transient_retry_delay(response.headers(), attempt);
+                    last_error = format!("Segment {} server returned HTTP {} (temporary overload).", segment.index, status.as_u16());
+                    drop(response);
+                    if attempt < 2 {
+                        tokio::select! {
+                            _ = cancellation.cancelled() => return Err("__DOWNLOADX_CANCELLED__".to_string()),
+                            _ = tokio::time::sleep(delay) => {}
+                        }
+                        continue;
+                    }
+                    return Err(last_error);
+                }
                 if let Err(error) = validate_segment_response(
                     response.status(), response.headers(), segment, total_bytes,
                     etag.as_deref(), last_modified.as_deref(),
@@ -454,6 +485,21 @@ pub async fn download_segmented(
 mod tests {
     use super::*;
     use reqwest::header::{HeaderValue, CONTENT_LENGTH, CONTENT_RANGE, ETAG};
+
+    #[test]
+    fn transient_server_responses_use_bounded_retry_after_backoff() {
+        let mut headers = HeaderMap::new();
+        headers.insert(reqwest::header::RETRY_AFTER, HeaderValue::from_static("12"));
+        assert_eq!(transient_retry_delay(&headers, 0), std::time::Duration::from_secs(12));
+        headers.insert(reqwest::header::RETRY_AFTER, HeaderValue::from_static("999"));
+        assert_eq!(transient_retry_delay(&headers, 0), std::time::Duration::from_secs(60));
+        headers.insert(reqwest::header::RETRY_AFTER, HeaderValue::from_static("not-a-number"));
+        assert_eq!(transient_retry_delay(&headers, 1), std::time::Duration::from_millis(500));
+        assert!(is_transient_server_status(StatusCode::TOO_MANY_REQUESTS));
+        assert!(is_transient_server_status(StatusCode::SERVICE_UNAVAILABLE));
+        assert!(is_transient_server_status(StatusCode::BAD_GATEWAY));
+        assert!(!is_transient_server_status(StatusCode::FORBIDDEN));
+    }
 
     #[test]
     fn creates_balanced_contiguous_ranges() {

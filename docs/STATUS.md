@@ -13,6 +13,7 @@
 - Recoverable single-stream failures retain partial data; explicit cancellation removes it.
 - Segmented range planning with bounded connection counts, exact range validation, stable-validator checks and balanced contiguous ranges.
 - Concurrent segmented HTTP transfers with per-segment retries, sibling cancellation, temporary-file cleanup and ordered assembly.
+- Transient segmented HTTP overload responses (429/5xx) now retry up to three attempts and honor bounded Retry-After delta-seconds (maximum 60 seconds); cancellation remains responsive during waits.
 - Fresh downloads automatically use segmented mode only when the probe confirms range support, known size (at least 2 MiB) and a stable validator.
 - Live segmented transfer byte count, progress fraction and throughput are streamed into the download summary; telemetry is persisted periodically.
 - Automated local HTTP integration tests cover full downloads, validated single-stream resume, validator changes, concurrent range requests, exact assembled content, progress totals and reuse of previously completed segments.
@@ -24,7 +25,7 @@ Windows CI run #54 on commit `6e77e8e` passed frontend build, Rust workspace tes
 ### Known limitations / next work
 
 - Segmented pause/resume implementation added: a versioned resource manifest and durable per-segment completion markers retain fully synced segments across pause/process interruption; exact-size and manifest checks reject incomplete or stale files. Explicit cancellation removes retained state. New recovery tests are included, but this change is not yet CI-verified.
-- Adaptive connection count is not implemented; segmented mode currently requests up to 8 connections.
+- Adaptive connection count and shared dynamic work scheduling are not implemented; segmented mode currently requests up to 8 connections. Retry-After HTTP-date values currently fall back to bounded exponential backoff; delta-seconds are supported.
 - Per-interface network binding, multi-uplink routing and failover are not implemented.
 - Browser extensions/native messaging, media downloads (yt-dlp/FFmpeg, HLS/DASH), torrent/NZB, queues/scheduler and site grabber are not implemented.
 - Installer artifact generation is automated in CI, but the installer has not yet completed a clean-install / upgrade / uninstall validation cycle.
