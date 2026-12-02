@@ -317,6 +317,76 @@ impl DownloadEngine {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
                 Err(error) => return Err(format!("Cannot inspect partial download: {error}")),
             };
+            // New downloads use segmented mode only after a real 0-0 range
+            // probe confirms byte ranges, a known size, and a stable validator.
+            // Existing partial single-stream files continue through the strict
+            // validator-aware resume path below.
+            if offset == 0 {
+                let probe = tokio::select! {
+                    _ = cancellation.cancelled() => {
+                        let requested_pause = self.pause_requests.lock().map(|mut set| set.remove(&id)).unwrap_or(false);
+                        return Err(if requested_pause { "__DOWNLOADX_PAUSED__".into() } else { "__DOWNLOADX_CANCELLED__".into() });
+                    },
+                    result = crate::probe::probe(&url) => result.ok(),
+                };
+                if let Some(capabilities) = probe {
+                    if capabilities.supports_ranges
+                        && capabilities.content_length.is_some_and(|size| size >= crate::segmented::MIN_SEGMENT_SIZE * 2)
+                        && (capabilities.etag.is_some() || capabilities.last_modified.is_some())
+                    {
+                        let total = capabilities.content_length.unwrap();
+                        let validator = capabilities.etag.clone().or(capabilities.last_modified.clone());
+                        let connections = crate::segmented::plan_segments(total, 8)?.len() as u16;
+                        if let Ok(mut map) = self.downloads.lock() {
+                            if let Some(item) = map.get_mut(&id) {
+                                item.state = DownloadState::Downloading;
+                                item.total_bytes = Some(total);
+                                item.downloaded_bytes = 0;
+                                item.progress = 0.0;
+                                item.connections = connections;
+                                item.etag = capabilities.etag.clone();
+                                item.last_modified = capabilities.last_modified.clone();
+                            }
+                        }
+                        self.persist(&id)?;
+                        let assembled = crate::segmented::download_segmented(
+                            &self.client,
+                            &capabilities.final_url,
+                            &directory,
+                            &id,
+                            total,
+                            connections,
+                            capabilities.etag.as_deref(),
+                            capabilities.last_modified.as_deref(),
+                            cancellation.clone(),
+                        ).await;
+                        let assembled = match assembled {
+                            Ok(path) => path,
+                            Err(error) if error == "__DOWNLOADX_CANCELLED__" => {
+                                let requested_pause = self.pause_requests.lock().map(|mut set| set.remove(&id)).unwrap_or(false);
+                                return Err(if requested_pause { "__DOWNLOADX_PAUSED__".into() } else { "__DOWNLOADX_CANCELLED__".into() });
+                            }
+                            Err(error) => return Err(error),
+                        };
+                        if fs::try_exists(&final_path).await.unwrap_or(false) {
+                            let _ = fs::remove_file(&assembled).await;
+                            return Err("Destination file appeared during download; refusing to overwrite it.".into());
+                        }
+                        fs::rename(&assembled, &final_path).await
+                            .map_err(|e| format!("Could not finalize segmented download: {e}"))?;
+                        if let Ok(mut map) = self.downloads.lock() {
+                            if let Some(item) = map.get_mut(&id) {
+                                item.downloaded_bytes = total;
+                                item.progress = 1.0;
+                                item.connections = connections;
+                            }
+                        }
+                        self.persist(&id)?;
+                        return Ok(());
+                    }
+                }
+            }
+
             let mut request = self.client.get(&url);
             // A byte offset alone is not enough to prove that the remote object
             // is unchanged. Without a saved validator, restart from byte zero.
