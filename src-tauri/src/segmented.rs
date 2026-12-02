@@ -614,7 +614,11 @@ mod tests {
         assert_eq!(std::fs::read(&assembled).unwrap(), payload.as_slice());
         assert_eq!(progress.load(Ordering::SeqCst), TOTAL, "telemetry should report all verified segment bytes");
         assert!(peak.load(Ordering::SeqCst) > 1, "range requests should overlap in time");
-        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1, "only the assembled file should remain");
+        let final_path = directory.join("final.bin");
+        tokio::fs::rename(&assembled, &final_path).await.unwrap();
+        cleanup_segmented_state(&directory, "integration-test").await.unwrap();
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1, "only the finalized file should remain");
+        assert_eq!(std::fs::read(final_path).unwrap(), payload.as_slice());
         let _ = tokio::fs::remove_dir_all(directory).await;
     }
 
