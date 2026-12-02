@@ -15,7 +15,7 @@ A feature is complete only when implemented, automatically tested, and documente
 - [x] Cancel during connection and transfer
 - [x] SQLite download history and startup interruption recovery
 - [x] HTTP capability probe with verified byte-range response and redirect metadata
-- [ ] UI integration for link inspection
+- [x] UI integration for link inspection
 - [ ] Pause, resume with retained partial files
 - [ ] ETag / Last-Modified validation before continuation
 - [ ] Retry policy, timeouts and explicit redirect handling

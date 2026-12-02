@@ -9,6 +9,9 @@ Implemented and covered by the current CI suite:
 - Startup recovery marks active transfers as interrupted.
 - Link capability probe uses a real `Range: bytes=0-0` request and only trusts a valid `206 Partial Content` plus `Content-Range` as proof of range support.
 - Probe returns the final redirect URL, filename, resource length, ETag and Last-Modified validator where available.
+- Add Download dialog includes a link inspection action and displays the verified range capability result.
+
+Latest verified CI: Windows frontend build, Rust workspace tests, desktop application build and installer artifact upload all passed in workflow run #24.
 
 Not implemented yet:
 - True pause/resume and validator-checked continuation.
