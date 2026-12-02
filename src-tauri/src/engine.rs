@@ -464,6 +464,7 @@ fn safe_file_name(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use tokio_util::sync::CancellationToken;
     use super::{parse_content_range, safe_file_name, DownloadEngine};
     use downloadx_core::{DownloadState, DownloadSummary};
     use std::{path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
