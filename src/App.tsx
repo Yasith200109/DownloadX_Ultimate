@@ -2,7 +2,7 @@ import { useEffect,useMemo,useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Activity,ArrowDownToLine,Bell,CheckCircle2,ChevronDown,Clock3,CloudDownload,FileArchive,FolderOpen,Gauge,Globe2,HardDrive,LayoutDashboard,ListFilter,MoreHorizontal,Plus,Search,Settings2,ShieldCheck,SlidersHorizontal,Sparkles,Zap,AudioWaveform,CircleHelp,X,Download,XCircle } from "lucide-react";
 type DownloadState="queued"|"connecting"|"downloading"|"paused"|"verifying"|"completed"|"failed"|"cancelled"|"interrupted";
-type DownloadSummary={id:string;fileName:string;sourceHost:string;destination:string;state:DownloadState;progress:number;downloadedBytes:number;totalBytes:number|null;bytesPerSecond:number;connections:number};
+type DownloadSummary={id:string;fileName:string;sourceHost:string;destination:string;state:DownloadState;progress:number;downloadedBytes:number;totalBytes:number|null;bytesPerSecond:number;connections:number;sourceUrl?:string|null;etag?:string|null;lastModified?:string|null};
 type DownloadProbe={finalUrl:string;fileName:string;statusCode:number;contentLength:number|null;supportsRanges:boolean;etag:string|null;lastModified:string|null};
 const groups=[{title:"Workspace",items:[["Overview",LayoutDashboard],["All downloads",ArrowDownToLine],["Queues",ListFilter],["Scheduler",Clock3]]},{title:"Explore",items:[["Media grabber",CloudDownload],["Site grabber",Globe2],["Torrents",CloudDownload]]},{title:"System",items:[["Network studio",Activity],["Settings",Settings2]]}] as const;
 const bytes=(n:number)=>{if(!n)return "0 B";const u=["B","KB","MB","GB","TB"],i=Math.min(Math.floor(Math.log(n)/Math.log(1024)),4);return (n/1024**i).toFixed(i>1?1:0)+" "+u[i]};

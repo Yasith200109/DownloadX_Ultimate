@@ -42,6 +42,12 @@ pub struct DownloadSummary {
     pub total_bytes: Option<u64>,
     pub bytes_per_second: u64,
     pub connections: u16,
+    #[serde(default)]
+    pub source_url: Option<String>,
+    #[serde(default)]
+    pub etag: Option<String>,
+    #[serde(default)]
+    pub last_modified: Option<String>,
 }
 
 impl DownloadSummary {
@@ -70,6 +76,9 @@ mod tests {
             total_bytes: Some(100),
             bytes_per_second: 1,
             connections: 4,
+            source_url: None,
+            etag: None,
+            last_modified: None,
         };
         assert_eq!(item.progress_fraction(), 1.0);
     }
