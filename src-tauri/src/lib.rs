@@ -25,6 +25,16 @@ fn start_download(
 }
 
 #[tauri::command]
+fn pause_download(id: String, engine: State<'_, DownloadEngine>) -> Result<(), String> {
+    engine.pause(&id)
+}
+
+#[tauri::command]
+fn resume_download(id: String, engine: State<'_, DownloadEngine>) -> Result<(), String> {
+    engine.resume(&id)
+}
+
+#[tauri::command]
 fn cancel_download(id: String, engine: State<'_, DownloadEngine>) -> Result<(), String> {
     engine.cancel(&id)
 }
@@ -44,6 +54,8 @@ pub fn run() {
             get_downloads,
             probe_download,
             start_download,
+            pause_download,
+            resume_download,
             cancel_download
         ])
         .run(tauri::generate_context!())

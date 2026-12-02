@@ -411,6 +411,13 @@ impl DownloadEngine {
 
 }
 
+fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
+    let value = value.strip_prefix("bytes ")?;
+    let (range, total) = value.split_once('/')?;
+    let (start, end) = range.split_once('-')?;
+    Some((start.parse().ok()?, end.parse().ok()?, total.parse().ok()?))
+}
+
 fn safe_file_name(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
