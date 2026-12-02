@@ -667,6 +667,7 @@ mod tests {
         range_body: &'static [u8],
         range_etag: &'static str,
     ) -> (String, tokio::task::JoinHandle<()>) {
+        use std::time::Duration;
         use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener, time::timeout};
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
