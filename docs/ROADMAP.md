@@ -27,9 +27,10 @@ A feature is complete only when implemented, automatically tested, and documente
 ## M2 — Segmented and adaptive engine
 - [x] Balanced segment planner with bounded 1–128 connection planning
 - [x] Strict per-segment Content-Range, size and resource-validator checks
-- [ ] Concurrent segment workers with bounded retries and backoff
+- [x] Concurrent segment workers with bounded retries and backoff
 - [ ] Crash-safe segment progress persistence and pause/resume
-- [ ] Atomic segment merge and final size verification
+- [x] Atomic segment merge and final size verification
+- [x] Live aggregate byte/progress/throughput telemetry for active segments
 - [ ] Shared work queue and adaptive stream controller
 - [ ] Per-host and global connection budgets
 - [ ] Slow-chunk detection and bounded hedging
