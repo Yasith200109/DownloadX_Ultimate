@@ -56,12 +56,12 @@ pub fn plan_segments(total_bytes: u64, requested_connections: u16) -> Result<Vec
 
 /// Retry transient server overload responses without treating them as malformed ranges.
 /// Retry-After delta-seconds is honored (capped at 60 seconds); otherwise use bounded backoff.
-fn transient_retry_delay(headers: &HeaderMap, attempt: usize) -> std::time::Duration {
+fn transient_retry_delay(headers: &HeaderMap, attempt: u64) -> std::time::Duration {
     let retry_after = headers.get(reqwest::header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse::<u64>().ok());
     std::time::Duration::from_secs(retry_after.unwrap_or(0).min(60))
-        .max(std::time::Duration::from_millis(250 * (attempt as u64 + 1)))
+        .max(std::time::Duration::from_millis(250 * (attempt + 1)))
 }
 
 fn is_transient_server_status(status: StatusCode) -> bool {
