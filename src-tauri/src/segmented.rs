@@ -137,12 +137,28 @@ pub async fn download_segmented(
     use futures_util::StreamExt;
     use tokio::io::AsyncWriteExt;
 
-    if etag.is_none() && last_modified.is_none() {
-        return Err("Segmented downloads require a stable ETag or Last-Modified validator.".into());
-    }
+    let validator = etag.or(last_modified)
+        .ok_or_else(|| "Segmented downloads require a stable ETag or Last-Modified validator.".to_string())?
+        .to_owned();
+
     tokio::fs::create_dir_all(work_dir).await
         .map_err(|e| format!("Cannot create segmented download directory: {e}"))?;
     let ranges = plan_segments(total_bytes, requested_connections)?;
+    let segment_paths = ranges.iter()
+        .map(|segment| work_dir.join(format!(".downloadx-{download_id}.segment-{}", segment.index)))
+        .collect::<Vec<_>>();
+    let assembled = work_dir.join(format!(".downloadx-{download_id}.assembled.part"));
+
+    for path in segment_paths.iter().chain(std::iter::once(&assembled)) {
+        match tokio::fs::remove_file(path).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("Cannot clear stale segmented temporary file: {error}")),
+        }
+    }
+
+    // The child token allows the first failed worker to stop siblings immediately.
+    let worker_cancel = cancellation.child_token();
     let concurrency = ranges.len().max(1);
     let mut tasks = futures_util::stream::iter(ranges.into_iter().map(|segment| {
         let client = client.clone();
@@ -150,7 +166,8 @@ pub async fn download_segmented(
         let work_dir = work_dir.to_path_buf();
         let etag = etag.map(str::to_owned);
         let last_modified = last_modified.map(str::to_owned);
-        let cancellation = cancellation.clone();
+        let validator = validator.clone();
+        let cancellation = worker_cancel.clone();
         async move {
             let path = work_dir.join(format!(".downloadx-{download_id}.segment-{}", segment.index));
             let mut last_error = String::new();
@@ -160,7 +177,7 @@ pub async fn download_segmented(
                 }
                 let request = client.get(&url)
                     .header(reqwest::header::RANGE, segment.range_header())
-                    .header(reqwest::header::IF_RANGE, etag.as_deref().or(last_modified.as_deref()).unwrap_or_default());
+                    .header(reqwest::header::IF_RANGE, validator.as_str());
                 let response = tokio::select! {
                     _ = cancellation.cancelled() => return Err("__DOWNLOADX_CANCELLED__".to_string()),
                     result = request.send() => match result {
@@ -168,7 +185,10 @@ pub async fn download_segmented(
                         Err(error) => {
                             last_error = format!("Segment {} connection failed: {error}", segment.index);
                             if attempt < 2 {
-                                tokio::time::sleep(std::time::Duration::from_millis(250 * (attempt + 1))).await;
+                                tokio::select! {
+                                    _ = cancellation.cancelled() => return Err("__DOWNLOADX_CANCELLED__".to_string()),
+                                    _ = tokio::time::sleep(std::time::Duration::from_millis(250 * (attempt + 1))) => {}
+                                }
                                 continue;
                             }
                             return Err(last_error);
@@ -176,12 +196,8 @@ pub async fn download_segmented(
                     }
                 };
                 if let Err(error) = validate_segment_response(
-                    response.status(),
-                    response.headers(),
-                    segment,
-                    total_bytes,
-                    etag.as_deref(),
-                    last_modified.as_deref(),
+                    response.status(), response.headers(), segment, total_bytes,
+                    etag.as_deref(), last_modified.as_deref(),
                 ) {
                     return Err(error);
                 }
@@ -219,7 +235,10 @@ pub async fn download_segmented(
                         last_error = error;
                         let _ = tokio::fs::remove_file(&path).await;
                         if attempt < 2 {
-                            tokio::time::sleep(std::time::Duration::from_millis(250 * (attempt + 1))).await;
+                            tokio::select! {
+                                _ = cancellation.cancelled() => return Err("__DOWNLOADX_CANCELLED__".to_string()),
+                                _ = tokio::time::sleep(std::time::Duration::from_millis(250 * (attempt + 1))) => {}
+                            }
                         }
                     }
                 }
@@ -229,42 +248,56 @@ pub async fn download_segmented(
     })).buffer_unordered(concurrency);
 
     let mut completed = Vec::new();
+    let mut first_error: Option<String> = None;
     while let Some(result) = tasks.next().await {
         match result {
             Ok(item) => completed.push(item),
             Err(error) => {
-                while tasks.next().await.is_some() {}
-                for (_, path) in completed {
-                    let _ = tokio::fs::remove_file(path).await;
+                if first_error.is_none() {
+                    first_error = Some(error);
+                    worker_cancel.cancel();
                 }
-                return Err(error);
             }
         }
     }
-    completed.sort_by_key(|(index, _)| *index);
 
-    let assembled = work_dir.join(format!(".downloadx-{download_id}.assembled.part"));
-    let mut output = tokio::fs::OpenOptions::new().write(true).create(true).truncate(true)
-        .open(&assembled).await.map_err(|e| format!("Cannot create assembled file: {e}"))?;
-    for (_, path) in &completed {
-        let mut input = tokio::fs::File::open(path).await
-            .map_err(|e| format!("Cannot read completed segment: {e}"))?;
-        tokio::io::copy(&mut input, &mut output).await
-            .map_err(|e| format!("Cannot assemble segmented download: {e}"))?;
-    }
-    output.flush().await.map_err(|e| format!("Cannot flush assembled download: {e}"))?;
-    output.sync_all().await.map_err(|e| format!("Cannot sync assembled download: {e}"))?;
-    drop(output);
-
-    let assembled_len = tokio::fs::metadata(&assembled).await
-        .map_err(|e| format!("Cannot verify assembled download: {e}"))?.len();
-    if assembled_len != total_bytes {
+    if let Some(error) = first_error {
+        for path in &segment_paths { let _ = tokio::fs::remove_file(path).await; }
         let _ = tokio::fs::remove_file(&assembled).await;
-        return Err(format!("Assembled file size mismatch: expected {total_bytes}, received {assembled_len}."));
+        return Err(error);
     }
-    for (_, path) in completed {
-        let _ = tokio::fs::remove_file(path).await;
+    if cancellation.is_cancelled() {
+        for path in &segment_paths { let _ = tokio::fs::remove_file(path).await; }
+        return Err("__DOWNLOADX_CANCELLED__".into());
     }
+
+    completed.sort_by_key(|(index, _)| *index);
+    let assembly_result: Result<(), String> = async {
+        let mut output = tokio::fs::OpenOptions::new().write(true).create(true).truncate(true)
+            .open(&assembled).await.map_err(|e| format!("Cannot create assembled file: {e}"))?;
+        for (_, path) in &completed {
+            let mut input = tokio::fs::File::open(path).await
+                .map_err(|e| format!("Cannot read completed segment: {e}"))?;
+            tokio::io::copy(&mut input, &mut output).await
+                .map_err(|e| format!("Cannot assemble segmented download: {e}"))?;
+        }
+        output.flush().await.map_err(|e| format!("Cannot flush assembled download: {e}"))?;
+        output.sync_all().await.map_err(|e| format!("Cannot sync assembled download: {e}"))?;
+        drop(output);
+        let assembled_len = tokio::fs::metadata(&assembled).await
+            .map_err(|e| format!("Cannot verify assembled download: {e}"))?.len();
+        if assembled_len != total_bytes {
+            return Err(format!("Assembled file size mismatch: expected {total_bytes}, received {assembled_len}."));
+        }
+        Ok(())
+    }.await;
+
+    if let Err(error) = assembly_result {
+        for path in &segment_paths { let _ = tokio::fs::remove_file(path).await; }
+        let _ = tokio::fs::remove_file(&assembled).await;
+        return Err(error);
+    }
+    for path in segment_paths { let _ = tokio::fs::remove_file(path).await; }
     Ok(assembled)
 }
 
