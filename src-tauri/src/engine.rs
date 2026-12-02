@@ -335,7 +335,6 @@ impl DownloadEngine {
                         && (capabilities.etag.is_some() || capabilities.last_modified.is_some())
                     {
                         let total = capabilities.content_length.unwrap();
-                        let validator = capabilities.etag.clone().or(capabilities.last_modified.clone());
                         let connections = crate::segmented::plan_segments(total, 8)?.len() as u16;
                         if let Ok(mut map) = self.downloads.lock() {
                             if let Some(item) = map.get_mut(&id) {
@@ -668,34 +667,46 @@ mod tests {
         range_body: &'static [u8],
         range_etag: &'static str,
     ) -> (String, tokio::task::JoinHandle<()>) {
-        use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener};
+        use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener, time::timeout};
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            // New transfers issue HEAD and a 0-0 range probe before GET.
-            // Resume tests skip probing and issue only the saved-offset range.
+            // Fresh transfers perform HEAD, a one-byte range probe, then GET.
+            // Resume tests make only one request, so stop accepting after a short idle window.
             for _ in 0..3 {
-                let Ok((mut socket, _)) = listener.accept().await else { break; };
+                let accepted = timeout(Duration::from_secs(2), listener.accept()).await;
+                let Ok(Ok((mut socket, _))) = accepted else { break; };
                 let mut request = Vec::new();
                 let mut buffer = [0u8; 1024];
                 loop {
                     let count = socket.read(&mut buffer).await.unwrap();
                     if count == 0 { break; }
                     request.extend_from_slice(&buffer[..count]);
-                    if request.windows(4).any(|w| w == b"\\r\\n\\r\\n") { break; }
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") { break; }
                 }
                 let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
                 if request.starts_with("head ") {
-                    let response = format!("HTTP/1.1 200 OK\\r\\nContent-Length: {}\\r\\nETag: \\"v1\\"\\r\\nConnection: close\\r\\n\\r\\n", full_body.len());
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n",
+                        full_body.len()
+                    );
                     socket.write_all(response.as_bytes()).await.unwrap();
                 } else if request.contains("range: bytes=0-0") {
-                    socket.write_all(b"HTTP/1.1 206 Partial Content\\r\\nContent-Length: 1\\r\\nContent-Range: bytes 0-0/6\\r\\nETag: \\"v1\\"\\r\\nConnection: close\\r\\n\\r\\na").await.unwrap();
+                    socket.write_all(
+                        b"HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nContent-Range: bytes 0-0/6\r\nETag: \"v1\"\r\nConnection: close\r\n\r\na"
+                    ).await.unwrap();
                 } else if request.contains("range: bytes=3-") {
-                    let response = format!("HTTP/1.1 206 Partial Content\\r\\nContent-Length: {}\\r\\nContent-Range: bytes 3-{}/6\\r\\nETag: {}\\r\\nConnection: close\\r\\n\\r\\n", range_body.len(), 2 + range_body.len(), range_etag);
+                    let response = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes 3-{}/6\r\nETag: {}\r\nConnection: close\r\n\r\n",
+                        range_body.len(), 2 + range_body.len(), range_etag
+                    );
                     socket.write_all(response.as_bytes()).await.unwrap();
                     socket.write_all(range_body).await.unwrap();
                 } else {
-                    let response = format!("HTTP/1.1 200 OK\\r\\nContent-Length: {}\\r\\nETag: \\"v1\\"\\r\\nConnection: close\\r\\n\\r\\n", full_body.len());
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n",
+                        full_body.len()
+                    );
                     socket.write_all(response.as_bytes()).await.unwrap();
                     socket.write_all(full_body).await.unwrap();
                 }
