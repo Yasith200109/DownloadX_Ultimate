@@ -672,32 +672,33 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            let mut buffer = [0u8; 1024];
-            loop {
-                let count = socket.read(&mut buffer).await.unwrap();
-                if count == 0 { break; }
-                request.extend_from_slice(&buffer[..count]);
-                if request.windows(4).any(|w| w == b"\r\n\r\n") { break; }
-            }
-            let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
-            let response = if request.contains("range: bytes=3-") {
-                format!(
-                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes 3-{}/6\r\nETag: {}\r\nConnection: close\r\n\r\n",
-                    range_body.len(), 2 + range_body.len(), range_etag
-                )
-            } else {
-                format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n",
-                    full_body.len()
-                )
-            };
-            socket.write_all(response.as_bytes()).await.unwrap();
-            if request.contains("range: bytes=3-") {
-                socket.write_all(range_body).await.unwrap();
-            } else {
-                socket.write_all(full_body).await.unwrap();
+            // New transfers issue HEAD and a 0-0 range probe before GET.
+            // Resume tests skip probing and issue only the saved-offset range.
+            for _ in 0..3 {
+                let Ok((mut socket, _)) = listener.accept().await else { break; };
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 1024];
+                loop {
+                    let count = socket.read(&mut buffer).await.unwrap();
+                    if count == 0 { break; }
+                    request.extend_from_slice(&buffer[..count]);
+                    if request.windows(4).any(|w| w == b"\\r\\n\\r\\n") { break; }
+                }
+                let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
+                if request.starts_with("head ") {
+                    let response = format!("HTTP/1.1 200 OK\\r\\nContent-Length: {}\\r\\nETag: \\"v1\\"\\r\\nConnection: close\\r\\n\\r\\n", full_body.len());
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                } else if request.contains("range: bytes=0-0") {
+                    socket.write_all(b"HTTP/1.1 206 Partial Content\\r\\nContent-Length: 1\\r\\nContent-Range: bytes 0-0/6\\r\\nETag: \\"v1\\"\\r\\nConnection: close\\r\\n\\r\\na").await.unwrap();
+                } else if request.contains("range: bytes=3-") {
+                    let response = format!("HTTP/1.1 206 Partial Content\\r\\nContent-Length: {}\\r\\nContent-Range: bytes 3-{}/6\\r\\nETag: {}\\r\\nConnection: close\\r\\n\\r\\n", range_body.len(), 2 + range_body.len(), range_etag);
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                    socket.write_all(range_body).await.unwrap();
+                } else {
+                    let response = format!("HTTP/1.1 200 OK\\r\\nContent-Length: {}\\r\\nETag: \\"v1\\"\\r\\nConnection: close\\r\\n\\r\\n", full_body.len());
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                    socket.write_all(full_body).await.unwrap();
+                }
             }
         });
         (format!("http://{address}/sample.bin"), server)
