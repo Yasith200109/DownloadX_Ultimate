@@ -43,7 +43,7 @@ pub fn plan_segments(total_bytes: u64, requested_connections: u16) -> Result<Vec
     let mut ranges = Vec::with_capacity(count as usize);
 
     for index in 0..count {
-        let length = base + u64::from(index < remainder);
+        let length = base + if index < remainder { 1 } else { 0 };
         let end = start + length - 1;
         ranges.push(SegmentRange { index: index as u16, start, end });
         start = end + 1;
