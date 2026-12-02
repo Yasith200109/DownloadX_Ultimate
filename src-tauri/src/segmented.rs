@@ -357,6 +357,8 @@ pub async fn download_segmented(
                     let delay = transient_retry_delay(response.headers(), attempt);
                     last_error = format!("Segment {} server returned HTTP {} (temporary overload).", segment.index, status.as_u16());
                     drop(response);
+                    // Do not occupy a process-wide transfer slot while honoring Retry-After.
+                    drop(_permit);
                     if attempt < 2 {
                         tokio::select! {
                             _ = cancellation.cancelled() => return Err("__DOWNLOADX_CANCELLED__".to_string()),
