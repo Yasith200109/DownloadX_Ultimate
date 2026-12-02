@@ -219,21 +219,18 @@ async fn prepare_resume_segments(
 
 /// Remove all durable segmented state. Used only after successful finalization
 /// or an explicit user cancellation; pause and recoverable failures retain it.
-async fn cleanup_segmented_state_inner(
+/// Remove all durable segmented state after explicit cancellation, a
+/// resource-validator change, or successful finalization.
+pub async fn cleanup_segmented_state(
     work_dir: &std::path::Path,
     download_id: &str,
-    keep_assembled: bool,
 ) -> Result<(), String> {
     let prefix = format!(".downloadx-{download_id}.");
-    let assembled_name = format!(".downloadx-{download_id}.assembled.part");
     let mut entries = tokio::fs::read_dir(work_dir).await
         .map_err(|e| format!("Cannot inspect segmented temporary data: {e}"))?;
     while let Some(entry) = entries.next_entry().await
         .map_err(|e| format!("Cannot enumerate segmented temporary data: {e}"))? {
-        let name = entry.file_name();
-        let name_text = name.to_string_lossy();
-        if name_text.starts_with(&prefix)
-            && !(keep_assembled && name_text == assembled_name) {
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
             let file_type = entry.file_type().await
                 .map_err(|e| format!("Cannot inspect segmented temporary entry: {e}"))?;
             if file_type.is_file() {
@@ -243,15 +240,6 @@ async fn cleanup_segmented_state_inner(
         }
     }
     Ok(())
-}
-
-/// Remove all durable segmented state. Used on explicit cancellation or when
-/// a changed resource invalidates old segments.
-pub async fn cleanup_segmented_state(
-    work_dir: &std::path::Path,
-    download_id: &str,
-) -> Result<(), String> {
-    cleanup_segmented_state_inner(work_dir, download_id, false).await
 }
 
 /// Download all planned ranges concurrently into isolated segment files, then
@@ -456,7 +444,9 @@ pub async fn download_segmented(
         let _ = tokio::fs::remove_file(&assembled).await;
         return Err(error);
     }
-    cleanup_segmented_state_inner(work_dir, download_id, true).await?;
+    // Keep the verified segments and manifest until the engine atomically
+    // renames the assembled file into its final destination. A process crash
+    // in that small window can then reassemble without downloading again.
     Ok(assembled)
 }
 
@@ -587,7 +577,7 @@ mod tests {
             resource_url: resource_url.clone(),
             total_bytes: TOTAL as u64,
             connections: 4,
-            etag: Some(""stable-v1"".into()),
+            etag: Some("\"stable-v1\"".into()),
             last_modified: None,
         };
         let (existing, existing_bytes) =

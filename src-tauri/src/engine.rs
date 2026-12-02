@@ -421,6 +421,7 @@ impl DownloadEngine {
                         }
                         fs::rename(&assembled, &final_path).await
                             .map_err(|e| format!("Could not finalize segmented download: {e}"))?;
+                        crate::segmented::cleanup_segmented_state(&directory, &id).await?;
                         if let Ok(mut map) = self.downloads.lock() {
                             if let Some(item) = map.get_mut(&id) {
                                 item.downloaded_bytes = total;
