@@ -360,4 +360,84 @@ mod tests {
         headers.insert(CONTENT_RANGE, HeaderValue::from_static("bytes 0-1023/4096"));
         assert!(validate_segment_response(StatusCode::PARTIAL_CONTENT, &headers, segment, 4096, None, None).is_err());
     }
+
+    #[tokio::test]
+    async fn segmented_transfer_fetches_ranges_concurrently_and_assembles_exact_bytes() {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener, time::sleep};
+
+        const TOTAL: usize = 4 * 1024 * 1024;
+        let payload = Arc::new((0..TOTAL).map(|index| (index % 251) as u8).collect::<Vec<_>>());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let server_payload = payload.clone();
+        let server_active = active.clone();
+        let server_peak = peak.clone();
+
+        let server = tokio::spawn(async move {
+            let mut workers = Vec::new();
+            for _ in 0..4 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let body = server_payload.clone();
+                let active = server_active.clone();
+                let peak = server_peak.clone();
+                workers.push(tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    let mut buffer = [0u8; 2048];
+                    loop {
+                        let count = socket.read(&mut buffer).await.unwrap();
+                        if count == 0 { return; }
+                        request.extend_from_slice(&buffer[..count]);
+                        if request.windows(4).any(|window| window == b"\\r\\n\\r\\n") { break; }
+                    }
+                    let request = String::from_utf8_lossy(&request);
+                    let range_line = request.lines()
+                        .find(|line| line.to_ascii_lowercase().starts_with("range: bytes="))
+                        .unwrap();
+                    let range = range_line.split_once('=').unwrap().1.trim();
+                    let (start, end) = range.split_once('-').unwrap();
+                    let start: usize = start.parse().unwrap();
+                    let end: usize = end.parse().unwrap();
+                    let current = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(current, Ordering::SeqCst);
+                    sleep(std::time::Duration::from_millis(40)).await;
+                    let chunk = &body[start..=end];
+                    let header = format!(
+                        "HTTP/1.1 206 Partial Content\\r\\nContent-Length: {}\\r\\nContent-Range: bytes {}-{}/{}\\r\\nETag: \\"stable-v1\\"\\r\\nConnection: close\\r\\n\\r\\n",
+                        chunk.len(), start, end, body.len()
+                    );
+                    socket.write_all(header.as_bytes()).await.unwrap();
+                    socket.write_all(chunk).await.unwrap();
+                    active.fetch_sub(1, Ordering::SeqCst);
+                }));
+            }
+            for worker in workers { worker.await.unwrap(); }
+        });
+
+        let directory = std::env::temp_dir().join(format!(
+            "downloadx-segmented-{}",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let client = reqwest::Client::new();
+        let assembled = download_segmented(
+            &client,
+            &format!("http://{address}/file.bin"),
+            &directory,
+            "integration-test",
+            TOTAL as u64,
+            4,
+            Some("\\"stable-v1\\""),
+            None,
+            tokio_util::sync::CancellationToken::new(),
+        ).await.unwrap();
+
+        server.await.unwrap();
+        assert_eq!(std::fs::read(&assembled).unwrap(), payload.as_slice());
+        assert!(peak.load(Ordering::SeqCst) > 1, "range requests should overlap in time");
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1, "only the assembled file should remain");
+        let _ = tokio::fs::remove_dir_all(directory).await;
+    }
+
 }
