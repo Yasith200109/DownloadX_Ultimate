@@ -557,6 +557,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn segmented_transfer_retries_http_503_and_honors_retry_after() {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener};
+
+        const TOTAL: usize = MIN_SEGMENT_SIZE as usize;
+        let payload = vec![0x5au8; TOTAL];
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let server_requests = requests.clone();
+        let server_payload = payload.clone();
+        let server = tokio::spawn(async move {
+            for attempt in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 1024];
+                loop {
+                    let count = socket.read(&mut buffer).await.unwrap();
+                    if count == 0 { break; }
+                    request.extend_from_slice(&buffer[..count]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") { break; }
+                }
+                server_requests.fetch_add(1, Ordering::SeqCst);
+                if attempt == 0 {
+                    socket.write_all(
+                        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nRetry-After: 0\r\nConnection: close\r\n\r\n"
+                    ).await.unwrap();
+                } else {
+                    let request = String::from_utf8_lossy(&request);
+                    assert!(request.lines().any(|line| line.eq_ignore_ascii_case("range: bytes=0-1048575")));
+                    let header = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Length: {TOTAL}\r\nContent-Range: bytes 0-{}/{}\r\nETag: \"retry-test-v1\"\r\nConnection: close\r\n\r\n",
+                        TOTAL - 1, TOTAL
+                    );
+                    socket.write_all(header.as_bytes()).await.unwrap();
+                    socket.write_all(&server_payload).await.unwrap();
+                }
+            }
+        });
+
+        let directory = std::env::temp_dir().join(format!(
+            "downloadx-retry-after-{}",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        tokio::fs::create_dir_all(&directory).await.unwrap();
+        let client = reqwest::Client::new();
+        let assembled = download_segmented(
+            &client,
+            &format!("http://{address}/retry.bin"),
+            &directory,
+            "retry-test",
+            TOTAL as u64,
+            1,
+            Some("\"retry-test-v1\""),
+            None,
+            tokio_util::sync::CancellationToken::new(),
+            std::sync::Arc::new(|_| {}),
+        ).await.unwrap();
+
+        server.await.unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 2, "the transient 503 should be retried once");
+        assert_eq!(std::fs::read(assembled).unwrap(), payload);
+        cleanup_segmented_state(&directory, "retry-test").await.unwrap();
+        let _ = tokio::fs::remove_dir_all(directory).await;
+    }
+
+    #[tokio::test]
     async fn segmented_transfer_recovers_durable_segments_after_restart_and_assembles_exact_bytes() {
         use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
         use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener, time::sleep};
