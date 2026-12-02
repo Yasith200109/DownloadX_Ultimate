@@ -137,9 +137,7 @@ pub async fn download_segmented(
 ) -> Result<std::path::PathBuf, String> {
     use futures_util::StreamExt;
     use tokio::io::AsyncWriteExt;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    let aggregate = std::sync::Arc::new(AtomicU64::new(0));
+    let aggregate = std::sync::Arc::new(std::sync::Mutex::new(0u64));
     let validator = etag.or(last_modified)
         .ok_or_else(|| "Segmented downloads require a stable ETag or Last-Modified validator.".to_string())?
         .to_owned();
@@ -224,8 +222,11 @@ pub async fn download_segmented(
                         file.write_all(&chunk).await
                             .map_err(|e| format!("Cannot write segment {}: {e}", segment.index))?;
                         received = received.saturating_add(chunk.len() as u64);
-                        let current = aggregate.fetch_add(chunk.len() as u64, Ordering::Relaxed) + chunk.len() as u64;
-                        on_progress(current);
+                        {
+                            let mut aggregate = aggregate.lock().map_err(|_| "Segment progress tracking is unavailable.".to_string())?;
+                            *aggregate = aggregate.saturating_add(chunk.len() as u64);
+                            on_progress(*aggregate);
+                        }
                     }
                     file.flush().await.map_err(|e| format!("Cannot flush segment {}: {e}", segment.index))?;
                     file.sync_all().await.map_err(|e| format!("Cannot sync segment {}: {e}", segment.index))?;
@@ -238,8 +239,11 @@ pub async fn download_segmented(
                 match transfer_result {
                     Ok(()) => return Ok((segment.index, path)),
                     Err(error) if error == "__DOWNLOADX_CANCELLED__" => {
-                        let current = aggregate.fetch_sub(received, Ordering::Relaxed).saturating_sub(received);
-                        on_progress(current);
+                        {
+                            let mut aggregate = aggregate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                            *aggregate = (*aggregate).saturating_sub(received);
+                            on_progress(*aggregate);
+                        }
                         return Err(error);
                     }
                     Err(error) => {
