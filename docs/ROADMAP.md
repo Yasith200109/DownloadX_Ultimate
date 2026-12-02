@@ -36,7 +36,8 @@ A feature is complete only when implemented, automatically tested, and documente
 - [x] Integration test: HTTP 503 with Retry-After followed by successful 206 response
 - [x] Atomic segment merge and final size verification
 - [x] Live aggregate byte/progress/throughput telemetry for active segments
-- [ ] Shared work queue and adaptive stream controller
+- [x] Per-transfer adaptive ramp-up: begin with up to two workers, add one slot after each completed segment, and freeze growth when the server returns a transient overload response
+- [ ] Shared work queue with live downshift/slow-tail handling and disk backpressure
 - [x] Retry transient 429/5xx segment responses with bounded Retry-After delta-seconds handling (3 attempts; max 60s wait)
 - [x] Process-wide segmented connection budget (16 in-flight segment requests shared across concurrent downloads)
 - [ ] Per-host adaptive connection budgets

@@ -26,8 +26,9 @@ Windows CI runs #55 and #56 passed on commit `8014292`, including frontend build
 
 - Segmented pause/resume implementation: versioned resource manifest and durable per-segment completion markers retain fully synced segments across pause/process interruption; exact-size and manifest checks reject incomplete or stale files. Explicit cancellation removes retained state. Restart-boundary recovery integration test is included.
 - Segmented HTTP 429/5xx overload responses retry up to three attempts; bounded Retry-After delta-seconds (maximum 60 seconds) are honored and cancellation remains responsive during the wait. A local HTTP integration test simulates HTTP 503 followed by a successful 206 range response.
+- Each segmented transfer ramps up from at most two workers, adding one slot after each completed segment; a transient server overload freezes further growth for that transfer.
 - A process-wide semaphore caps aggregate segmented HTTP requests at 16 across all concurrent downloads, preventing per-download connection limits from multiplying without bound.
-- Adaptive connection count and shared dynamic work scheduling are not implemented; each file currently requests up to 8 connections, while a process-wide semaphore caps aggregate in-flight segmented requests at 16. Retry-After HTTP-date values currently fall back to bounded exponential backoff; delta-seconds are supported.
+- Live connection downshift, slow-tail rescheduling, and disk backpressure are not implemented. Each file can ramp up to its planned maximum of 8 workers; the process-wide semaphore caps aggregate in-flight segmented requests at 16. Retry-After HTTP-date values currently fall back to bounded exponential backoff; delta-seconds are supported.
 - Per-interface network binding, multi-uplink routing and failover are not implemented.
 - Browser extensions/native messaging, media downloads (yt-dlp/FFmpeg, HLS/DASH), torrent/NZB, queues/scheduler and site grabber are not implemented.
 - Installer artifact generation is automated in CI, but the installer has not yet completed a clean-install / upgrade / uninstall validation cycle.
