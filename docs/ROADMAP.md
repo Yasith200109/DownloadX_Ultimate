@@ -28,7 +28,8 @@ A feature is complete only when implemented, automatically tested, and documente
 - [x] Balanced segment planner with bounded 1–128 connection planning
 - [x] Strict per-segment Content-Range, size and resource-validator checks
 - [x] Concurrent segment workers with bounded retries and backoff
-- [ ] Crash-safe segment progress persistence and pause/resume
+- [ ] Durable segment manifest and per-segment completion markers for pause/process recovery (implementation and recovery tests added; CI verification pending)
+- [ ] Crash-recovery end-to-end tests with process interruption and a real partial segmented transfer
 - [x] Atomic segment merge and final size verification
 - [x] Live aggregate byte/progress/throughput telemetry for active segments
 - [ ] Shared work queue and adaptive stream controller

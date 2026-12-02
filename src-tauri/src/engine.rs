@@ -389,22 +389,25 @@ impl DownloadEngine {
                         let assembled = match assembled {
                             Ok(path) => path,
                             Err(error) if error == "__DOWNLOADX_CANCELLED__" => {
-                                if let Ok(mut map) = self.downloads.lock() {
-                                    if let Some(item) = map.get_mut(&id) {
-                                        item.downloaded_bytes = 0;
-                                        item.progress = 0.0;
-                                        item.bytes_per_second = 0;
+                                let requested_pause = self.pause_requests.lock().map(|mut set| set.remove(&id)).unwrap_or(false);
+                                if !requested_pause {
+                                    crate::segmented::cleanup_segmented_state(&directory, &id).await?;
+                                    if let Ok(mut map) = self.downloads.lock() {
+                                        if let Some(item) = map.get_mut(&id) {
+                                            item.downloaded_bytes = 0;
+                                            item.progress = 0.0;
+                                            item.bytes_per_second = 0;
+                                        }
                                     }
                                 }
                                 self.persist(&id)?;
-                                let requested_pause = self.pause_requests.lock().map(|mut set| set.remove(&id)).unwrap_or(false);
                                 return Err(if requested_pause { "__DOWNLOADX_PAUSED__".into() } else { "__DOWNLOADX_CANCELLED__".into() });
                             }
                             Err(error) => {
+                                // Completed segment bytes remain durable and are
+                                // restored by the resume manifest on the next attempt.
                                 if let Ok(mut map) = self.downloads.lock() {
                                     if let Some(item) = map.get_mut(&id) {
-                                        item.downloaded_bytes = 0;
-                                        item.progress = 0.0;
                                         item.bytes_per_second = 0;
                                     }
                                 }
@@ -431,6 +434,11 @@ impl DownloadEngine {
                 }
             }
 
+            if offset == 0 {
+                // If the probe no longer qualifies for segmented mode, never
+                // leave old segment state beside a single-stream fallback.
+                crate::segmented::cleanup_segmented_state(&directory, &id).await?;
+            }
             let mut request = self.client.get(&url);
             // A byte offset alone is not enough to prove that the remote object
             // is unchanged. Without a saved validator, restart from byte zero.

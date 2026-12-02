@@ -14,16 +14,16 @@
 - Segmented range planning with bounded connection counts, exact range validation, stable-validator checks and balanced contiguous ranges.
 - Concurrent segmented HTTP transfers with per-segment retries, sibling cancellation, temporary-file cleanup and ordered assembly.
 - Fresh downloads automatically use segmented mode only when the probe confirms range support, known size (at least 2 MiB) and a stable validator.
-- Live segmented transfer byte count, progress fraction and throughput are now streamed into the download summary; telemetry is persisted periodically.
-- Automated local HTTP integration tests cover full downloads, validated resume, validator changes, concurrent range requests, exact assembled content and progress callback totals.
+- Live segmented transfer byte count, progress fraction and throughput are streamed into the download summary; telemetry is persisted periodically.
+- Automated local HTTP integration tests cover full downloads, validated single-stream resume, validator changes, concurrent range requests, exact assembled content, progress totals and reuse of previously completed segments.
 
 ### Latest verification
 
-The last fully green Windows CI run before live segmented telemetry was run #49 on commit `9ce2a01`. The telemetry change is committed on the development branch as `bf101d6`; its CI run is pending verification. Do not treat the new change as verified until that run passes.
+Windows CI run #54 on commit `6e77e8e` passed frontend build, Rust workspace tests, Windows desktop build and installer artifact upload. The durable segmented-resume implementation is the next change and must pass a new CI run before being considered verified.
 
 ### Known limitations / next work
 
-- Segmented pause/resume does not yet persist completed segment maps; pausing a segmented transfer currently discards its temporary segments and restarts safely from zero on resume.
+- Segmented pause/resume implementation added: a versioned resource manifest and durable per-segment completion markers retain fully synced segments across pause/process interruption; exact-size and manifest checks reject incomplete or stale files. Explicit cancellation removes retained state. New recovery tests are included, but this change is not yet CI-verified.
 - Adaptive connection count is not implemented; segmented mode currently requests up to 8 connections.
 - Per-interface network binding, multi-uplink routing and failover are not implemented.
 - Browser extensions/native messaging, media downloads (yt-dlp/FFmpeg, HLS/DASH), torrent/NZB, queues/scheduler and site grabber are not implemented.

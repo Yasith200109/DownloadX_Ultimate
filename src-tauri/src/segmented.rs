@@ -120,6 +120,140 @@ pub fn validate_segment_response(
 }
 
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+struct SegmentResumeManifest {
+    version: u8,
+    resource_url: String,
+    total_bytes: u64,
+    connections: u16,
+    etag: Option<String>,
+    last_modified: Option<String>,
+}
+
+fn segment_file(work_dir: &std::path::Path, download_id: &str, index: u16) -> std::path::PathBuf {
+    work_dir.join(format!(".downloadx-{download_id}.segment-{index}"))
+}
+
+fn segment_marker(work_dir: &std::path::Path, download_id: &str, index: u16) -> std::path::PathBuf {
+    work_dir.join(format!(".downloadx-{download_id}.segment-{index}.complete"))
+}
+
+async fn write_segment_marker(
+    work_dir: &std::path::Path,
+    download_id: &str,
+    segment: SegmentRange,
+) -> Result<(), String> {
+    use tokio::io::AsyncWriteExt;
+    let marker = segment_marker(work_dir, download_id, segment.index);
+    let temporary = marker.with_extension("complete.tmp");
+    let contents = format!("downloadx-segment-v1:{}:{}", segment.index, segment.len());
+    let mut file = tokio::fs::File::create(&temporary).await
+        .map_err(|e| format!("Cannot create completion marker for segment {}: {e}", segment.index))?;
+    file.write_all(contents.as_bytes()).await
+        .map_err(|e| format!("Cannot write completion marker for segment {}: {e}", segment.index))?;
+    file.flush().await.map_err(|e| format!("Cannot flush completion marker: {e}"))?;
+    file.sync_all().await.map_err(|e| format!("Cannot sync completion marker: {e}"))?;
+    drop(file);
+    if tokio::fs::try_exists(&marker).await.unwrap_or(false) {
+        tokio::fs::remove_file(&marker).await
+            .map_err(|e| format!("Cannot replace completion marker: {e}"))?;
+    }
+    tokio::fs::rename(&temporary, &marker).await
+        .map_err(|e| format!("Cannot finalize completion marker: {e}"))?;
+    Ok(())
+}
+
+async fn prepare_resume_segments(
+    work_dir: &std::path::Path,
+    download_id: &str,
+    manifest: &SegmentResumeManifest,
+    ranges: &[SegmentRange],
+) -> Result<(Vec<(u16, std::path::PathBuf)>, u64), String> {
+    use tokio::io::AsyncWriteExt;
+    let manifest_path = work_dir.join(format!(".downloadx-{download_id}.segments.json"));
+    let existing = match tokio::fs::read(&manifest_path).await {
+        Ok(bytes) => serde_json::from_slice::<SegmentResumeManifest>(&bytes).ok(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("Cannot read segmented resume manifest: {error}")),
+    };
+    if existing.as_ref() != Some(manifest) {
+        // A different URL, size, connection plan or validator means old bytes
+        // cannot safely be combined with this transfer.
+        cleanup_segmented_state(work_dir, download_id).await?;
+        let temporary = manifest_path.with_extension("segments.json.tmp");
+        let bytes = serde_json::to_vec(manifest)
+            .map_err(|e| format!("Cannot encode segmented resume manifest: {e}"))?;
+        let mut file = tokio::fs::File::create(&temporary).await
+            .map_err(|e| format!("Cannot create segmented resume manifest: {e}"))?;
+        file.write_all(&bytes).await.map_err(|e| format!("Cannot write segmented resume manifest: {e}"))?;
+        file.flush().await.map_err(|e| format!("Cannot flush segmented resume manifest: {e}"))?;
+        file.sync_all().await.map_err(|e| format!("Cannot sync segmented resume manifest: {e}"))?;
+        drop(file);
+        tokio::fs::rename(&temporary, &manifest_path).await
+            .map_err(|e| format!("Cannot finalize segmented resume manifest: {e}"))?;
+    }
+
+    let mut completed = Vec::new();
+    let mut completed_bytes = 0u64;
+    for range in ranges {
+        let path = segment_file(work_dir, download_id, range.index);
+        let marker = segment_marker(work_dir, download_id, range.index);
+        let expected_marker = format!("downloadx-segment-v1:{}:{}", range.index, range.len());
+        let valid = match (
+            tokio::fs::metadata(&path).await,
+            tokio::fs::read_to_string(&marker).await,
+        ) {
+            (Ok(metadata), Ok(contents)) => metadata.len() == range.len() && contents == expected_marker,
+            _ => false,
+        };
+        if valid {
+            completed_bytes = completed_bytes.saturating_add(range.len());
+            completed.push((range.index, path));
+        } else {
+            let _ = tokio::fs::remove_file(&path).await;
+            let _ = tokio::fs::remove_file(&marker).await;
+        }
+    }
+    Ok((completed, completed_bytes))
+}
+
+/// Remove all durable segmented state. Used only after successful finalization
+/// or an explicit user cancellation; pause and recoverable failures retain it.
+async fn cleanup_segmented_state_inner(
+    work_dir: &std::path::Path,
+    download_id: &str,
+    keep_assembled: bool,
+) -> Result<(), String> {
+    let prefix = format!(".downloadx-{download_id}.");
+    let assembled_name = format!(".downloadx-{download_id}.assembled.part");
+    let mut entries = tokio::fs::read_dir(work_dir).await
+        .map_err(|e| format!("Cannot inspect segmented temporary data: {e}"))?;
+    while let Some(entry) = entries.next_entry().await
+        .map_err(|e| format!("Cannot enumerate segmented temporary data: {e}"))? {
+        let name = entry.file_name();
+        let name_text = name.to_string_lossy();
+        if name_text.starts_with(&prefix)
+            && !(keep_assembled && name_text == assembled_name) {
+            let file_type = entry.file_type().await
+                .map_err(|e| format!("Cannot inspect segmented temporary entry: {e}"))?;
+            if file_type.is_file() {
+                tokio::fs::remove_file(entry.path()).await
+                    .map_err(|e| format!("Cannot clean segmented temporary data: {e}"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Remove all durable segmented state. Used on explicit cancellation or when
+/// a changed resource invalidates old segments.
+pub async fn cleanup_segmented_state(
+    work_dir: &std::path::Path,
+    download_id: &str,
+) -> Result<(), String> {
+    cleanup_segmented_state_inner(work_dir, download_id, false).await
+}
+
 /// Download all planned ranges concurrently into isolated segment files, then
 /// assemble them in index order. The caller must only enable this after a
 /// successful 0-0 range probe and a stable resource validator.
@@ -137,7 +271,6 @@ pub async fn download_segmented(
 ) -> Result<std::path::PathBuf, String> {
     use futures_util::StreamExt;
     use tokio::io::AsyncWriteExt;
-    let aggregate = std::sync::Arc::new(std::sync::Mutex::new(0u64));
     let validator = etag.or(last_modified)
         .ok_or_else(|| "Segmented downloads require a stable ETag or Last-Modified validator.".to_string())?
         .to_owned();
@@ -145,23 +278,28 @@ pub async fn download_segmented(
     tokio::fs::create_dir_all(work_dir).await
         .map_err(|e| format!("Cannot create segmented download directory: {e}"))?;
     let ranges = plan_segments(total_bytes, requested_connections)?;
-    let segment_paths = ranges.iter()
-        .map(|segment| work_dir.join(format!(".downloadx-{download_id}.segment-{}", segment.index)))
-        .collect::<Vec<_>>();
     let assembled = work_dir.join(format!(".downloadx-{download_id}.assembled.part"));
-
-    for path in segment_paths.iter().chain(std::iter::once(&assembled)) {
-        match tokio::fs::remove_file(path).await {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("Cannot clear stale segmented temporary file: {error}")),
-        }
-    }
+    let manifest = SegmentResumeManifest {
+        version: 1,
+        resource_url: url.to_owned(),
+        total_bytes,
+        connections: requested_connections,
+        etag: etag.map(str::to_owned),
+        last_modified: last_modified.map(str::to_owned),
+    };
+    let (mut completed, completed_bytes) =
+        prepare_resume_segments(work_dir, download_id, &manifest, &ranges).await?;
+    let aggregate = std::sync::Arc::new(std::sync::Mutex::new(completed_bytes));
+    on_progress(completed_bytes);
+    let pending_ranges = ranges.iter()
+        .copied()
+        .filter(|range| !completed.iter().any(|(index, _)| *index == range.index))
+        .collect::<Vec<_>>();
 
     // The child token allows the first failed worker to stop siblings immediately.
     let worker_cancel = cancellation.child_token();
-    let concurrency = ranges.len().max(1);
-    let mut tasks = futures_util::stream::iter(ranges.into_iter().map(|segment| {
+    let concurrency = pending_ranges.len().max(1);
+    let mut tasks = futures_util::stream::iter(pending_ranges.into_iter().map(|segment| {
         let client = client.clone();
         let url = url.to_owned();
         let work_dir = work_dir.to_path_buf();
@@ -233,6 +371,7 @@ pub async fn download_segmented(
                     if received != segment.len() {
                         return Err(format!("Segment {} incomplete: received {received} of {} bytes.", segment.index, segment.len()));
                     }
+                    write_segment_marker(&work_dir, download_id, segment).await?;
                     Ok(())
                 }.await;
                 drop(file);
@@ -244,6 +383,8 @@ pub async fn download_segmented(
                             *aggregate = (*aggregate).saturating_sub(received);
                             on_progress(*aggregate);
                         }
+                        let _ = tokio::fs::remove_file(&path).await;
+                        let _ = tokio::fs::remove_file(segment_marker(&work_dir, download_id, segment.index)).await;
                         return Err(error);
                     }
                     Err(error) => {
@@ -254,6 +395,7 @@ pub async fn download_segmented(
                         }
                         last_error = error;
                         let _ = tokio::fs::remove_file(&path).await;
+                        let _ = tokio::fs::remove_file(segment_marker(&work_dir, download_id, segment.index)).await;
                         if attempt < 2 {
                             tokio::select! {
                                 _ = cancellation.cancelled() => return Err("__DOWNLOADX_CANCELLED__".to_string()),
@@ -267,7 +409,6 @@ pub async fn download_segmented(
         }
     })).buffer_unordered(concurrency);
 
-    let mut completed = Vec::new();
     let mut first_error: Option<String> = None;
     while let Some(result) = tasks.next().await {
         match result {
@@ -282,12 +423,11 @@ pub async fn download_segmented(
     }
 
     if let Some(error) = first_error {
-        for path in &segment_paths { let _ = tokio::fs::remove_file(path).await; }
         let _ = tokio::fs::remove_file(&assembled).await;
         return Err(error);
     }
     if cancellation.is_cancelled() {
-        for path in &segment_paths { let _ = tokio::fs::remove_file(path).await; }
+        let _ = tokio::fs::remove_file(&assembled).await;
         return Err("__DOWNLOADX_CANCELLED__".into());
     }
 
@@ -313,11 +453,10 @@ pub async fn download_segmented(
     }.await;
 
     if let Err(error) = assembly_result {
-        for path in &segment_paths { let _ = tokio::fs::remove_file(path).await; }
         let _ = tokio::fs::remove_file(&assembled).await;
         return Err(error);
     }
-    for path in segment_paths { let _ = tokio::fs::remove_file(path).await; }
+    cleanup_segmented_state_inner(work_dir, download_id, true).await?;
     Ok(assembled)
 }
 
@@ -398,7 +537,7 @@ mod tests {
 
         let server = tokio::spawn(async move {
             let mut workers = Vec::new();
-            for _ in 0..4 {
+            for _ in 0..3 {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let body = server_payload.clone();
                 let active = server_active.clone();
@@ -440,6 +579,28 @@ mod tests {
             "downloadx-segmented-{}",
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
         ));
+        tokio::fs::create_dir_all(&directory).await.unwrap();
+        let resource_url = format!("http://{address}/file.bin");
+        let ranges = plan_segments(TOTAL as u64, 4).unwrap();
+        let manifest = SegmentResumeManifest {
+            version: 1,
+            resource_url: resource_url.clone(),
+            total_bytes: TOTAL as u64,
+            connections: 4,
+            etag: Some(""stable-v1"".into()),
+            last_modified: None,
+        };
+        let (existing, existing_bytes) =
+            prepare_resume_segments(&directory, "integration-test", &manifest, &ranges).await.unwrap();
+        assert!(existing.is_empty());
+        assert_eq!(existing_bytes, 0);
+        let previously_completed = ranges[0];
+        tokio::fs::write(
+            segment_file(&directory, "integration-test", previously_completed.index),
+            &payload[..previously_completed.len() as usize],
+        ).await.unwrap();
+        write_segment_marker(&directory, "integration-test", previously_completed).await.unwrap();
+
         let client = reqwest::Client::new();
         let progress = Arc::new(AtomicUsize::new(0));
         let progress_callback = progress.clone();
@@ -448,7 +609,7 @@ mod tests {
         });
         let assembled = download_segmented(
             &client,
-            &format!("http://{address}/file.bin"),
+            &resource_url,
             &directory,
             "integration-test",
             TOTAL as u64,
@@ -464,6 +625,85 @@ mod tests {
         assert_eq!(progress.load(Ordering::SeqCst), TOTAL, "telemetry should report all verified segment bytes");
         assert!(peak.load(Ordering::SeqCst) > 1, "range requests should overlap in time");
         assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1, "only the assembled file should remain");
+        let _ = tokio::fs::remove_dir_all(directory).await;
+    }
+
+
+    #[tokio::test]
+    async fn resume_store_recovers_only_synced_complete_segments() {
+        let directory = std::env::temp_dir().join(format!(
+            "downloadx-resume-store-{}",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        tokio::fs::create_dir_all(&directory).await.unwrap();
+        let ranges = plan_segments(3 * MIN_SEGMENT_SIZE, 3).unwrap();
+        let manifest = SegmentResumeManifest {
+            version: 1,
+            resource_url: "https://example.test/archive.bin".into(),
+            total_bytes: 3 * MIN_SEGMENT_SIZE,
+            connections: 3,
+            etag: Some("\"stable-v1\"".into()),
+            last_modified: None,
+        };
+        let (initial, initial_bytes) =
+            prepare_resume_segments(&directory, "resume-test", &manifest, &ranges).await.unwrap();
+        assert!(initial.is_empty());
+        assert_eq!(initial_bytes, 0);
+
+        let first = ranges[0];
+        tokio::fs::write(segment_file(&directory, "resume-test", first.index), vec![7u8; first.len() as usize]).await.unwrap();
+        write_segment_marker(&directory, "resume-test", first).await.unwrap();
+
+        // A full-looking segment without its durable completion marker is not trusted.
+        let second = ranges[1];
+        tokio::fs::write(segment_file(&directory, "resume-test", second.index), vec![8u8; second.len() as usize]).await.unwrap();
+
+        let (recovered, recovered_bytes) =
+            prepare_resume_segments(&directory, "resume-test", &manifest, &ranges).await.unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].0, first.index);
+        assert_eq!(recovered_bytes, first.len());
+        assert!(!segment_file(&directory, "resume-test", second.index).exists());
+
+        cleanup_segmented_state(&directory, "resume-test").await.unwrap();
+        assert!((tokio::fs::read_dir(&directory).await.unwrap().next_entry().await.unwrap()).is_none());
+        let _ = tokio::fs::remove_dir_all(directory).await;
+    }
+
+    #[tokio::test]
+    async fn resume_store_discards_segments_when_resource_validator_changes() {
+        let directory = std::env::temp_dir().join(format!(
+            "downloadx-resume-validator-{}",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        tokio::fs::create_dir_all(&directory).await.unwrap();
+        let ranges = plan_segments(2 * MIN_SEGMENT_SIZE, 2).unwrap();
+        let manifest = SegmentResumeManifest {
+            version: 1,
+            resource_url: "https://example.test/archive.bin".into(),
+            total_bytes: 2 * MIN_SEGMENT_SIZE,
+            connections: 2,
+            etag: Some("\"stable-v1\"".into()),
+            last_modified: None,
+        };
+        let (initial, _) =
+            prepare_resume_segments(&directory, "validator-test", &manifest, &ranges).await.unwrap();
+        assert!(initial.is_empty());
+        let first = ranges[0];
+        tokio::fs::write(segment_file(&directory, "validator-test", first.index), vec![1u8; first.len() as usize]).await.unwrap();
+        write_segment_marker(&directory, "validator-test", first).await.unwrap();
+
+        let changed = SegmentResumeManifest {
+            etag: Some("\"stable-v2\"".into()),
+            ..manifest
+        };
+        let (recovered, bytes) =
+            prepare_resume_segments(&directory, "validator-test", &changed, &ranges).await.unwrap();
+        assert!(recovered.is_empty());
+        assert_eq!(bytes, 0);
+        assert!(!segment_file(&directory, "validator-test", first.index).exists());
+
+        cleanup_segmented_state(&directory, "validator-test").await.unwrap();
         let _ = tokio::fs::remove_dir_all(directory).await;
     }
 
