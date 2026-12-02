@@ -511,7 +511,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn segmented_transfer_fetches_ranges_concurrently_and_assembles_exact_bytes() {
+    async fn segmented_transfer_recovers_durable_segments_after_restart_and_assembles_exact_bytes() {
         use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
         use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener, time::sleep};
 
@@ -590,6 +590,13 @@ mod tests {
             &payload[..previously_completed.len() as usize],
         ).await.unwrap();
         write_segment_marker(&directory, "integration-test", previously_completed).await.unwrap();
+
+        // Simulate an application restart: durable files remain on disk while
+        // all in-memory resume metadata is discarded before the next transfer.
+        assert!(directory.join(".downloadx-integration-test.segments.json").exists());
+        assert!(segment_marker(&directory, "integration-test", previously_completed.index).exists());
+        drop(existing);
+        drop(manifest);
 
         let client = reqwest::Client::new();
         let progress = Arc::new(AtomicUsize::new(0));

@@ -29,7 +29,8 @@ A feature is complete only when implemented, automatically tested, and documente
 - [x] Strict per-segment Content-Range, size and resource-validator checks
 - [x] Concurrent segment workers with bounded retries and backoff
 - [ ] Durable segment manifest and per-segment completion markers for pause/process recovery (implementation and recovery tests added; CI verification pending)
-- [ ] Crash-recovery end-to-end tests with process interruption and a real partial segmented transfer
+- [x] Restart-boundary integration test: durable manifest + completed segment survive loss of in-memory state; resumed transfer fetches only missing ranges and verifies the assembled bytes
+- [ ] Hard process-kill test in a separate helper process, including recovery after OS-level termination
 - [x] Atomic segment merge and final size verification
 - [x] Live aggregate byte/progress/throughput telemetry for active segments
 - [ ] Shared work queue and adaptive stream controller
