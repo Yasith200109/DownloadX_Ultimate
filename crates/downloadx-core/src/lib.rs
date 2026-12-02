@@ -3,6 +3,18 @@ use serde::{Deserialize, Serialize};
 
 pub type DownloadId = String;
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadProbe {
+    pub final_url: String,
+    pub file_name: String,
+    pub status_code: u16,
+    pub content_length: Option<u64>,
+    pub supports_ranges: bool,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum DownloadState {
@@ -68,5 +80,21 @@ mod tests {
             serde_json::to_string(&DownloadState::Interrupted).unwrap(),
             "\"interrupted\""
         );
+    }
+
+    #[test]
+    fn probe_serializes_with_frontend_field_names() {
+        let probe = DownloadProbe {
+            final_url: "https://example.com/file.zip".into(),
+            file_name: "file.zip".into(),
+            status_code: 206,
+            content_length: Some(1024),
+            supports_ranges: true,
+            etag: Some("\"v1\"".into()),
+            last_modified: None,
+        };
+        let json = serde_json::to_value(probe).unwrap();
+        assert_eq!(json["supportsRanges"], true);
+        assert_eq!(json["contentLength"], 1024);
     }
 }

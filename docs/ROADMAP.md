@@ -14,14 +14,15 @@ A feature is complete only when implemented, automatically tested, and documente
 - [x] Temporary-file and finalization flow
 - [x] Cancel during connection and transfer
 - [x] SQLite download history and startup interruption recovery
-- [ ] Server capability probing and range fallbacks
-- [ ] Pause, resume
-- [ ] ETag / Last-Modified validation
-- [ ] Retry policy, timeouts, redirect handling
+- [x] HTTP capability probe with verified byte-range response and redirect metadata
+- [ ] UI integration for link inspection
+- [ ] Pause, resume with retained partial files
+- [ ] ETag / Last-Modified validation before continuation
+- [ ] Retry policy, timeouts and explicit redirect handling
 - [ ] Integration tests against controllable local HTTP server
 
 ## M2 — Segmented and adaptive engine
-- [ ] Strict Content-Range validation
+- [ ] Strict Content-Range validation for every segment
 - [ ] Shared work queue and adaptive stream controller
 - [ ] Per-host and global connection budgets
 - [ ] Slow-chunk detection and bounded hedging
@@ -56,4 +57,4 @@ A feature is complete only when implemented, automatically tested, and documente
 - [ ] Security and dependency/license audit
 - [ ] Long-running stress tests and release checklist
 
-Release gates: no known data-loss or silent-corruption bugs; resume tests cover changed resources, missing range support, expired links, and process interruption; benchmarks report median/p95 throughput, completion time, retry bytes, CPU/RAM, and disk latency; installer tested on clean Windows 10/11 x64 machines.
+Release gates: no known data-loss or silent-corruption bugs; resume tests cover changed resources, missing range support, expired links and process interruption; benchmarks report median/p95 throughput, completion time, retry bytes, CPU/RAM and disk latency; installer tested on clean Windows 10/11 x64 machines.

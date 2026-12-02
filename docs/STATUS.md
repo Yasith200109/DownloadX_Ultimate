@@ -1,18 +1,18 @@
 # Development status
 
-## Current milestone: M0 — Foundation
+## Current milestone: M1 — Reliable HTTP downloads
 
-The repository now contains:
-- Tauri 2 desktop application shell.
-- React + TypeScript dashboard foundation with a dark premium visual system.
-- Rust transfer-domain types and a small unit test.
-- Architecture and staged implementation roadmap.
-- Windows GitHub Actions workflow for frontend build, Rust tests, and desktop packaging.
+Implemented and covered by the current CI suite:
+- Tauri 2 desktop shell and React + TypeScript dashboard.
+- Rust single-stream HTTP/HTTPS transfer with safe temporary-file finalization.
+- URL validation, safe filenames, cancellation and SQLite download history.
+- Startup recovery marks active transfers as interrupted.
+- Link capability probe uses a real `Range: bytes=0-0` request and only trusts a valid `206 Partial Content` plus `Content-Range` as proof of range support.
+- Probe returns the final redirect URL, filename, resource length, ETag and Last-Modified validator where available.
 
-## Not implemented yet
+Not implemented yet:
+- True pause/resume and validator-checked continuation.
+- Segmented downloads and adaptive connection scheduling.
+- Browser extensions, media/site grabbers, torrent support and network-interface routing.
 
-The dashboard is currently a visual foundation. It does not start real downloads yet. HTTP transfer execution, persistence, pause/resume, segmented downloading, browser extensions, media extraction, torrents, and multi-network routing remain roadmap items.
-
-## Next engineering milestone
-
-Implement a reliable single-stream HTTP transfer with URL validation, safe temporary-file handling, progress events, pause/cancel semantics, and integration tests before introducing parallel range downloads.
+The link probe is a capability check only; it does not yet change the transfer engine's download strategy. Features are marked complete only after implementation, automated tests and documentation.

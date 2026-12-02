@@ -1,12 +1,18 @@
 mod engine;
+mod probe;
 
-use downloadx_core::DownloadSummary;
+use downloadx_core::{DownloadProbe, DownloadSummary};
 use engine::DownloadEngine;
 use tauri::{Manager, State};
 
 #[tauri::command]
 fn get_downloads(engine: State<'_, DownloadEngine>) -> Vec<DownloadSummary> {
     engine.list()
+}
+
+#[tauri::command]
+async fn probe_download(url: String) -> Result<DownloadProbe, String> {
+    probe::probe(&url).await
 }
 
 #[tauri::command]
@@ -36,6 +42,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_downloads,
+            probe_download,
             start_download,
             cancel_download
         ])
