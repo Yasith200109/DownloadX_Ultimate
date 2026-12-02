@@ -316,10 +316,13 @@ impl DownloadEngine {
                 Err(error) => return Err(format!("Cannot inspect partial download: {error}")),
             };
             let mut request = self.client.get(&url);
+            // A byte offset alone is not enough to prove that the remote object
+            // is unchanged. Without a saved validator, restart from byte zero.
             if offset > 0 {
-                request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
                 if let Some(validator) = saved_etag.as_ref().or(saved_modified.as_ref()) {
-                    request = request.header(reqwest::header::IF_RANGE, validator);
+                    request = request
+                        .header(reqwest::header::RANGE, format!("bytes={offset}-"))
+                        .header(reqwest::header::IF_RANGE, validator);
                 }
             }
             let response = tokio::select! {
@@ -350,8 +353,11 @@ impl DownloadEngine {
                 total = Some(full);
                 append = true;
             } else if offset > 0 && status == reqwest::StatusCode::OK {
-                // If-Range failed or the server ignored Range: safely restart from byte zero.
+                // If-Range failed, no validator was available, or the server
+                // ignored Range: safely restart from byte zero.
                 total = response.content_length();
+            } else if status == reqwest::StatusCode::PARTIAL_CONTENT {
+                return Err("Server returned partial content without a validated resume request.".into());
             } else {
                 if !status.is_success() {
                     return Err(format!("Server returned HTTP {}.", status.as_u16()));
