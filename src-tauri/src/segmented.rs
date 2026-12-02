@@ -272,6 +272,7 @@ pub async fn download_segmented(
     etag: Option<&str>,
     last_modified: Option<&str>,
     cancellation: tokio_util::sync::CancellationToken,
+    global_budget: std::sync::Arc<tokio::sync::Semaphore>,
     on_progress: std::sync::Arc<dyn Fn(u64) + Send + Sync>,
 ) -> Result<std::path::PathBuf, String> {
     use futures_util::StreamExt;
@@ -312,6 +313,7 @@ pub async fn download_segmented(
         let last_modified = last_modified.map(str::to_owned);
         let validator = validator.clone();
         let cancellation = worker_cancel.clone();
+        let global_budget = global_budget.clone();
         let aggregate = aggregate.clone();
         let on_progress = on_progress.clone();
         async move {
@@ -321,6 +323,15 @@ pub async fn download_segmented(
                 if cancellation.is_cancelled() {
                     return Err("__DOWNLOADX_CANCELLED__".to_string());
                 }
+                // A process-wide semaphore prevents several simultaneous downloads from
+                // multiplying their per-file connection caps into unbounded socket pressure.
+                let _permit = tokio::select! {
+                    _ = cancellation.cancelled() => return Err("__DOWNLOADX_CANCELLED__".to_string()),
+                    permit = global_budget.clone().acquire_owned() => match permit {
+                        Ok(permit) => permit,
+                        Err(_) => return Err("Global segmented connection budget is closed.".to_string()),
+                    }
+                };
                 let request = client.get(&url)
                     .header(reqwest::header::RANGE, segment.range_header())
                     .header(reqwest::header::IF_RANGE, validator.as_str());
@@ -613,6 +624,7 @@ mod tests {
             Some("\"retry-test-v1\""),
             None,
             tokio_util::sync::CancellationToken::new(),
+            std::sync::Arc::new(tokio::sync::Semaphore::new(16)),
             std::sync::Arc::new(|_| {}),
         ).await.unwrap();
 
@@ -727,6 +739,7 @@ mod tests {
             Some("\"stable-v1\""),
             None,
             tokio_util::sync::CancellationToken::new(),
+            std::sync::Arc::new(tokio::sync::Semaphore::new(16)),
             on_progress,
         ).await.unwrap();
 

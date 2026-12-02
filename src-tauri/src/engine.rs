@@ -8,10 +8,12 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::{fs, fs::OpenOptions, io::{AsyncSeekExt, AsyncWriteExt}};
+use tokio::{fs, fs::OpenOptions, io::{AsyncSeekExt, AsyncWriteExt}, sync::Semaphore};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 use uuid::Uuid;
+
+const GLOBAL_SEGMENT_CONNECTION_BUDGET: usize = 16;
 
 #[derive(Clone)]
 pub struct DownloadEngine {
@@ -20,6 +22,7 @@ pub struct DownloadEngine {
     cancellations: Arc<Mutex<HashMap<String, CancellationToken>>>,
     pause_requests: Arc<Mutex<HashSet<String>>>,
     database: Arc<Mutex<Connection>>,
+    segment_budget: Arc<Semaphore>,
 }
 
 impl DownloadEngine {
@@ -82,6 +85,7 @@ impl DownloadEngine {
             cancellations: Arc::new(Mutex::new(HashMap::new())),
             pause_requests: Arc::new(Mutex::new(HashSet::new())),
             database: Arc::new(Mutex::new(database)),
+            segment_budget: Arc::new(Semaphore::new(GLOBAL_SEGMENT_CONNECTION_BUDGET)),
         };
 
         let ids = engine
@@ -384,6 +388,7 @@ impl DownloadEngine {
                             capabilities.etag.as_deref(),
                             capabilities.last_modified.as_deref(),
                             cancellation.clone(),
+                            self.segment_budget.clone(),
                             on_progress,
                         ).await;
                         let assembled = match assembled {
