@@ -434,6 +434,11 @@ mod tests {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
         ));
         let client = reqwest::Client::new();
+        let progress = Arc::new(AtomicUsize::new(0));
+        let progress_callback = progress.clone();
+        let on_progress: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(move |bytes| {
+            progress_callback.store(bytes as usize, Ordering::SeqCst);
+        });
         let assembled = download_segmented(
             &client,
             &format!("http://{address}/file.bin"),
@@ -444,18 +449,12 @@ mod tests {
             Some("\"stable-v1\""),
             None,
             tokio_util::sync::CancellationToken::new(),
-            {
-                let progress = Arc::new(AtomicUsize::new(0));
-                let progress_callback = progress.clone();
-                let callback: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(move |bytes| {
-                    progress_callback.store(bytes as usize, Ordering::SeqCst);
-                });
-                callback
-            },
+            on_progress,
         ).await.unwrap();
 
         server.await.unwrap();
         assert_eq!(std::fs::read(&assembled).unwrap(), payload.as_slice());
+        assert_eq!(progress.load(Ordering::SeqCst), TOTAL, "telemetry should report all verified segment bytes");
         assert!(peak.load(Ordering::SeqCst) > 1, "range requests should overlap in time");
         assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1, "only the assembled file should remain");
         let _ = tokio::fs::remove_dir_all(directory).await;
