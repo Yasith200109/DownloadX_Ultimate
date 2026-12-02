@@ -107,7 +107,7 @@ mod tests {
         net::TcpListener,
     };
 
-    async fn serve_probe(range_response: bool) -> String {
+    async fn serve_probe(range_response: bool) -> (String, tokio::task::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -119,40 +119,41 @@ mod tests {
                     let count = socket.read(&mut buffer).await.unwrap();
                     if count == 0 { break; }
                     request.extend_from_slice(&buffer[..count]);
-                    if request.windows(4).any(|w| w == b"\\r\\n\\r\\n") { break; }
+                    if request.windows(4).any(|w| w == b"\r\n\r\n") { break; }
                 }
                 let request = String::from_utf8_lossy(&request);
                 let is_head = request.starts_with("HEAD ");
                 let response = if is_head {
-                    "HTTP/1.1 200 OK\\r\\nContent-Length: 4\\r\\nETag: \\\"test-v1\\\"\\r\\nConnection: close\\r\\n\\r\\n".to_string()
+                    "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nETag: \\"test-v1\\"\r\nConnection: close\r\n\r\n".to_string()
                 } else if range_response {
-                    "HTTP/1.1 206 Partial Content\\r\\nContent-Length: 1\\r\\nContent-Range: bytes 0-0/4\\r\\nETag: \\\"test-v1\\\"\\r\\nConnection: close\\r\\n\\r\\nx".to_string()
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nContent-Range: bytes 0-0/4\r\nETag: \\"test-v1\\"\r\nConnection: close\r\n\r\nx".to_string()
                 } else {
-                    "HTTP/1.1 200 OK\\r\\nContent-Length: 4\\r\\nConnection: close\\r\\n\\r\\ndata".to_string()
+                    "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata".to_string()
                 };
                 socket.write_all(response.as_bytes()).await.unwrap();
             }
         });
         let url = format!("http://{address}/archive.bin");
-        let result = probe(&url).await.unwrap();
-        server.await.unwrap();
-        assert_eq!(result.file_name, "archive.bin");
-        url
+        (url, server)
     }
 
     #[tokio::test]
     async fn confirms_ranges_only_for_a_valid_partial_response() {
-        let url = serve_probe(true).await;
+        let (url, server) = serve_probe(true).await;
         let result = probe(&url).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(result.file_name, "archive.bin");
         assert!(result.supports_ranges);
         assert_eq!(result.content_length, Some(4));
-        assert_eq!(result.etag.as_deref(), Some("\\"test-v1\\""));
+        assert_eq!(result.etag.as_deref(), Some("\"test-v1\""));
     }
 
     #[tokio::test]
     async fn rejects_servers_that_ignore_the_range_header() {
-        let url = serve_probe(false).await;
+        let (url, server) = serve_probe(false).await;
         let result = probe(&url).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(result.file_name, "archive.bin");
         assert!(!result.supports_ranges);
     }
 
