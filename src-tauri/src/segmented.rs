@@ -247,8 +247,11 @@ pub async fn download_segmented(
                         return Err(error);
                     }
                     Err(error) => {
-                        let current = aggregate.fetch_sub(received, Ordering::Relaxed).saturating_sub(received);
-                        on_progress(current);
+                        {
+                            let mut aggregate = aggregate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                            *aggregate = (*aggregate).saturating_sub(received);
+                            on_progress(*aggregate);
+                        }
                         last_error = error;
                         let _ = tokio::fs::remove_file(&path).await;
                         if attempt < 2 {
