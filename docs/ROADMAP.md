@@ -33,13 +33,13 @@ A feature is complete only when implemented, automatically tested, and documente
 - [x] Restart-boundary integration test: durable manifest + completed segment survive loss of in-memory state; resumed transfer fetches only missing ranges and verifies the assembled bytes
 - [ ] Hard process-kill test in a separate helper process, including recovery after OS-level termination
 - [x] Retry transient 429/5xx segment responses (bounded 3 attempts; Retry-After delta-seconds capped at 60 seconds)
-- [x] Integration test: HTTP 503 with Retry-After followed by successful 206 response
+- [ ] Integration test: HTTP 503 with Retry-After followed by successful 206 response (added, CI pending)
 - [x] Atomic segment merge and final size verification
 - [x] Live aggregate byte/progress/throughput telemetry for active segments
-- [x] Per-transfer adaptive ramp-up: begin with up to two workers, add one slot after each completed segment, and freeze growth when the server returns a transient overload response
+- [ ] Per-transfer adaptive ramp-up: begin with up to two workers, add one slot after each completed segment, and freeze growth when the server returns a transient overload response (implementation added; CI pending)
 - [ ] Shared work queue with live downshift/slow-tail handling and disk backpressure
 - [x] Retry transient 429/5xx segment responses with bounded Retry-After delta-seconds handling (3 attempts; max 60s wait)
-- [x] Process-wide segmented connection budget (16 in-flight segment requests shared across concurrent downloads)
+- [ ] Process-wide segmented connection budget (16 in-flight segment requests shared across concurrent downloads; implementation added, CI pending)
 - [ ] Per-host adaptive connection budgets
 - [ ] Slow-chunk detection and bounded hedging
 - [ ] Disk backpressure monitoring
