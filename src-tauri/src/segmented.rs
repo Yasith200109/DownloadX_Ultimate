@@ -133,10 +133,13 @@ pub async fn download_segmented(
     etag: Option<&str>,
     last_modified: Option<&str>,
     cancellation: tokio_util::sync::CancellationToken,
+    on_progress: std::sync::Arc<dyn Fn(u64) + Send + Sync>,
 ) -> Result<std::path::PathBuf, String> {
     use futures_util::StreamExt;
     use tokio::io::AsyncWriteExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
+    let aggregate = std::sync::Arc::new(AtomicU64::new(0));
     let validator = etag.or(last_modified)
         .ok_or_else(|| "Segmented downloads require a stable ETag or Last-Modified validator.".to_string())?
         .to_owned();
@@ -168,6 +171,8 @@ pub async fn download_segmented(
         let last_modified = last_modified.map(str::to_owned);
         let validator = validator.clone();
         let cancellation = worker_cancel.clone();
+        let aggregate = aggregate.clone();
+        let on_progress = on_progress.clone();
         async move {
             let path = work_dir.join(format!(".downloadx-{download_id}.segment-{}", segment.index));
             let mut last_error = String::new();
@@ -213,12 +218,14 @@ pub async fn download_segmented(
                         };
                         let Some(chunk) = next else { break; };
                         let chunk = chunk.map_err(|e| format!("Segment {} interrupted: {e}", segment.index))?;
-                        received = received.saturating_add(chunk.len() as u64);
-                        if received > segment.len() {
+                        if received.saturating_add(chunk.len() as u64) > segment.len() {
                             return Err(format!("Segment {} exceeded its assigned byte range.", segment.index));
                         }
                         file.write_all(&chunk).await
                             .map_err(|e| format!("Cannot write segment {}: {e}", segment.index))?;
+                        received = received.saturating_add(chunk.len() as u64);
+                        let current = aggregate.fetch_add(chunk.len() as u64, Ordering::Relaxed) + chunk.len() as u64;
+                        on_progress(current);
                     }
                     file.flush().await.map_err(|e| format!("Cannot flush segment {}: {e}", segment.index))?;
                     file.sync_all().await.map_err(|e| format!("Cannot sync segment {}: {e}", segment.index))?;
@@ -230,8 +237,14 @@ pub async fn download_segmented(
                 drop(file);
                 match transfer_result {
                     Ok(()) => return Ok((segment.index, path)),
-                    Err(error) if error == "__DOWNLOADX_CANCELLED__" => return Err(error),
+                    Err(error) if error == "__DOWNLOADX_CANCELLED__" => {
+                        let current = aggregate.fetch_sub(received, Ordering::Relaxed).saturating_sub(received);
+                        on_progress(current);
+                        return Err(error);
+                    }
                     Err(error) => {
+                        let current = aggregate.fetch_sub(received, Ordering::Relaxed).saturating_sub(received);
+                        on_progress(current);
                         last_error = error;
                         let _ = tokio::fs::remove_file(&path).await;
                         if attempt < 2 {
@@ -431,6 +444,14 @@ mod tests {
             Some("\"stable-v1\""),
             None,
             tokio_util::sync::CancellationToken::new(),
+            {
+                let progress = Arc::new(AtomicUsize::new(0));
+                let progress_callback = progress.clone();
+                let callback: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(move |bytes| {
+                    progress_callback.store(bytes as usize, Ordering::SeqCst);
+                });
+                callback
+            },
         ).await.unwrap();
 
         server.await.unwrap();

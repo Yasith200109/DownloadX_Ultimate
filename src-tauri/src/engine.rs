@@ -348,6 +348,32 @@ impl DownloadEngine {
                             }
                         }
                         self.persist(&id)?;
+                        let telemetry = Arc::new(Mutex::new((Instant::now(), 0u64, 0u64, Instant::now())));
+                        let telemetry_clock = telemetry.clone();
+                        let telemetry_engine = self.clone();
+                        let telemetry_id = id.clone();
+                        let on_progress: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(move |received| {
+                            let now = Instant::now();
+                            let (speed, should_persist) = if let Ok(mut sample) = telemetry_clock.lock() {
+                                if now.duration_since(sample.0) >= Duration::from_millis(500) {
+                                    let elapsed = now.duration_since(sample.0).as_secs_f64().max(0.001);
+                                    sample.2 = (received.saturating_sub(sample.1) as f64 / elapsed) as u64;
+                                    sample.0 = now;
+                                    sample.1 = received;
+                                }
+                                let persist = now.duration_since(sample.3) >= Duration::from_secs(1);
+                                if persist { sample.3 = now; }
+                                (sample.2, persist)
+                            } else { (0, false) };
+                            if let Ok(mut map) = telemetry_engine.downloads.lock() {
+                                if let Some(item) = map.get_mut(&telemetry_id) {
+                                    item.downloaded_bytes = received.min(total);
+                                    item.progress = (received as f64 / total as f64).clamp(0.0, 1.0);
+                                    item.bytes_per_second = speed;
+                                }
+                            }
+                            if should_persist { let _ = telemetry_engine.persist(&telemetry_id); }
+                        });
                         let assembled = crate::segmented::download_segmented(
                             &self.client,
                             &capabilities.final_url,
@@ -358,14 +384,33 @@ impl DownloadEngine {
                             capabilities.etag.as_deref(),
                             capabilities.last_modified.as_deref(),
                             cancellation.clone(),
+                            on_progress,
                         ).await;
                         let assembled = match assembled {
                             Ok(path) => path,
                             Err(error) if error == "__DOWNLOADX_CANCELLED__" => {
+                                if let Ok(mut map) = self.downloads.lock() {
+                                    if let Some(item) = map.get_mut(&id) {
+                                        item.downloaded_bytes = 0;
+                                        item.progress = 0.0;
+                                        item.bytes_per_second = 0;
+                                    }
+                                }
+                                self.persist(&id)?;
                                 let requested_pause = self.pause_requests.lock().map(|mut set| set.remove(&id)).unwrap_or(false);
                                 return Err(if requested_pause { "__DOWNLOADX_PAUSED__".into() } else { "__DOWNLOADX_CANCELLED__".into() });
                             }
-                            Err(error) => return Err(error),
+                            Err(error) => {
+                                if let Ok(mut map) = self.downloads.lock() {
+                                    if let Some(item) = map.get_mut(&id) {
+                                        item.downloaded_bytes = 0;
+                                        item.progress = 0.0;
+                                        item.bytes_per_second = 0;
+                                    }
+                                }
+                                self.persist(&id)?;
+                                return Err(error);
+                            },
                         };
                         if fs::try_exists(&final_path).await.unwrap_or(false) {
                             let _ = fs::remove_file(&assembled).await;
