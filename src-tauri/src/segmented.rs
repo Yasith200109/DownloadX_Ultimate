@@ -302,9 +302,17 @@ pub async fn download_segmented(
         .filter(|range| !completed.iter().any(|(index, _)| *index == range.index))
         .collect::<Vec<_>>();
 
+    // Ramp up from two workers; successful completed ranges earn one more slot.
+    // A server overload response freezes growth for this transfer instead of
+    // continuing to increase pressure on a host that has asked us to slow down.
+    let max_concurrency = pending_ranges.len().max(1);
+    let initial_concurrency = max_concurrency.min(2);
+    let local_budget = std::sync::Arc::new(tokio::sync::Semaphore::new(initial_concurrency));
+    let adaptive_target = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(initial_concurrency));
+    let server_limited = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+
     // The child token allows the first failed worker to stop siblings immediately.
     let worker_cancel = cancellation.child_token();
-    let concurrency = pending_ranges.len().max(1);
     let mut tasks = futures_util::stream::iter(pending_ranges.into_iter().map(|segment| {
         let client = client.clone();
         let url = url.to_owned();
@@ -313,6 +321,9 @@ pub async fn download_segmented(
         let last_modified = last_modified.map(str::to_owned);
         let validator = validator.clone();
         let cancellation = worker_cancel.clone();
+        let local_budget = local_budget.clone();
+        let adaptive_target = adaptive_target.clone();
+        let server_limited = server_limited.clone();
         let global_budget = global_budget.clone();
         let aggregate = aggregate.clone();
         let on_progress = on_progress.clone();
@@ -323,8 +334,15 @@ pub async fn download_segmented(
                 if cancellation.is_cancelled() {
                     return Err("__DOWNLOADX_CANCELLED__".to_string());
                 }
-                // A process-wide semaphore prevents several simultaneous downloads from
-                // multiplying their per-file connection caps into unbounded socket pressure.
+                // The per-transfer semaphore ramps up gradually; the process-wide
+                // semaphore then applies the aggregate cap across simultaneous downloads.
+                let _local_permit = tokio::select! {
+                    _ = cancellation.cancelled() => return Err("__DOWNLOADX_CANCELLED__".to_string()),
+                    permit = local_budget.clone().acquire_owned() => match permit {
+                        Ok(permit) => permit,
+                        Err(_) => return Err("Adaptive per-download connection budget is closed.".to_string()),
+                    }
+                };
                 let _permit = tokio::select! {
                     _ = cancellation.cancelled() => return Err("__DOWNLOADX_CANCELLED__".to_string()),
                     permit = global_budget.clone().acquire_owned() => match permit {
@@ -354,6 +372,7 @@ pub async fn download_segmented(
                 };
                 if is_transient_server_status(response.status()) {
                     let status = response.status();
+                    server_limited.store(true, std::sync::atomic::Ordering::Release);
                     let delay = transient_retry_delay(response.headers(), attempt);
                     last_error = format!("Segment {} server returned HTTP {} (temporary overload).", segment.index, status.as_u16());
                     drop(response);
@@ -408,7 +427,22 @@ pub async fn download_segmented(
                 }.await;
                 drop(file);
                 match transfer_result {
-                    Ok(()) => return Ok((segment.index, path)),
+                    Ok(()) => {
+                        if !server_limited.load(std::sync::atomic::Ordering::Acquire) {
+                            let current = adaptive_target.load(std::sync::atomic::Ordering::Acquire);
+                            if current < max_concurrency
+                                && adaptive_target.compare_exchange(
+                                    current,
+                                    current + 1,
+                                    std::sync::atomic::Ordering::AcqRel,
+                                    std::sync::atomic::Ordering::Acquire,
+                                ).is_ok()
+                            {
+                                local_budget.add_permits(1);
+                            }
+                        }
+                        return Ok((segment.index, path));
+                    },
                     Err(error) if error == "__DOWNLOADX_CANCELLED__" => {
                         {
                             let mut aggregate = aggregate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -439,7 +473,7 @@ pub async fn download_segmented(
             }
             Err(last_error)
         }
-    })).buffer_unordered(concurrency);
+    })).buffer_unordered(max_concurrency);
 
     let mut first_error: Option<String> = None;
     while let Some(result) = tasks.next().await {
