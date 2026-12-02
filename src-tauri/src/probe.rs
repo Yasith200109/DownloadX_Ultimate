@@ -124,9 +124,9 @@ mod tests {
                 let request = String::from_utf8_lossy(&request);
                 let is_head = request.starts_with("HEAD ");
                 let response = if is_head {
-                    "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nETag: \\"test-v1\\"\r\nConnection: close\r\n\r\n".to_string()
+                    "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nETag: \"test-v1\"\r\nConnection: close\r\n\r\n".to_string()
                 } else if range_response {
-                    "HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nContent-Range: bytes 0-0/4\r\nETag: \\"test-v1\\"\r\nConnection: close\r\n\r\nx".to_string()
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nContent-Range: bytes 0-0/4\r\nETag: \"test-v1\"\r\nConnection: close\r\n\r\nx".to_string()
                 } else {
                     "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata".to_string()
                 };
