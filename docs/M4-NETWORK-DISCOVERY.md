@@ -17,12 +17,18 @@ This milestone adds read-only Windows adapter discovery through the Windows IP H
 
 The command is read-only and performs a fresh OS enumeration on each invocation. It does not persist adapter identifiers because Windows can recreate interfaces and change their configuration.
 
+## Socket-binding progress
+
+A low-level Winsock option helper now encodes and applies IP_UNICAST_IF (IPv4, network byte order) and IPV6_UNICAST_IF (IPv6, host byte order) to an existing socket. Unit tests cover both encodings and reject interface index zero.
+
+This helper is not yet connected to the Reqwest transfer client. Reqwest currently owns socket creation, and the engine does not yet inject a pre-configured socket. No download is routed through a selected adapter at this stage.
+
 ## Next steps
 
 1. Add periodic refresh and change notifications.
-2. Add IPv4 `IfIndex` mapping from `GetAdaptersAddresses` and retain the IPv6 interface index already exposed.
-3. Implement and test Windows per-socket interface binding for both address families.
-4. Verify the actual egress path with local and controlled external tests.
+2. Build a Windows socket creation/connect layer that applies the interface option before connect.
+3. Verify the actual egress path with local and controlled external tests for IPv4 and IPv6.
+4. Integrate the verified connector into the HTTP transfer client without weakening TLS, proxy, redirect, or cancellation behavior.
 5. Add per-interface health probes and failure detection.
 6. Add a fair scheduler across independent upstream connections.
 

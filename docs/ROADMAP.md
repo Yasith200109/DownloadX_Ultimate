@@ -56,7 +56,7 @@ A feature is complete only when implemented, automatically tested, and documente
 - [x] Windows network adapter discovery API (read-only snapshot; Windows CI build verified)
 - [ ] Periodic interface refresh and change notifications
 - [x] IPv4 + IPv6 interface-index mapping (GUID-matched IPv4 `IfIndex` via `GetAdaptersAddresses`)
-- [ ] Per-interface routing / socket binding on Windows
+- [ ] Per-interface routing / socket binding on Windows (Winsock option helper added; HTTP connector integration and egress verification pending)
 - [ ] Independent-uplink multi-network scheduler
 - [ ] Per-network limits and failover tests
 
