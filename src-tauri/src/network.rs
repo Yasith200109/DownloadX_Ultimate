@@ -209,8 +209,6 @@ mod tests {
 
 
     #[test]
-    #[test]
-    #[test]
     fn source_ip_support_excludes_scoped_ipv6_link_local_addresses() {
         use std::net::IpAddr;
         assert!(is_supported_source_ip("192.168.1.2".parse::<IpAddr>().unwrap()));
@@ -221,6 +219,7 @@ mod tests {
         assert!(!is_supported_source_ip("::".parse::<IpAddr>().unwrap()));
     }
 
+    #[test]
     fn source_address_must_belong_to_an_up_adapter() {
         let make = |id: &str, is_up: bool, ips: &[&str]| NetworkAdapter {
             id: id.into(), name: id.into(), description: String::new(),
