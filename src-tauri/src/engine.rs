@@ -589,29 +589,32 @@ impl DownloadEngine {
                         if retry_attempt >= 3 {
                             return Err(format!("Transfer interrupted after {retry_attempt} automatic resume attempts: {stream_error}"));
                         }
-                        let retry_request = transfer_client.get(&url)
-                            .header(reqwest::header::RANGE, format!("bytes={received}-"))
-                            .header(reqwest::header::IF_RANGE, validator);
-                        let resumed = tokio::select! {
-                            _ = cancellation.cancelled() => {
-                                let requested_pause = self.pause_requests.lock().map(|mut set| set.remove(&id)).unwrap_or(false);
-                                return Err(if requested_pause { "__DOWNLOADX_PAUSED__".into() } else { "__DOWNLOADX_CANCELLED__".into() });
-                            },
-                            result = retry_request.send() => result.map_err(|e| format!("Automatic resume request failed: {e}"))?,
-                        };
-                        if crate::segmented::is_transient_server_status(resumed.status()) {
-                            let delay = crate::segmented::transient_retry_delay(resumed.headers(), retry_attempt);
-                            drop(resumed);
-                            retry_attempt += 1;
-                            tokio::select! {
+                        let resumed = loop {
+                            let retry_request = transfer_client.get(&url)
+                                .header(reqwest::header::RANGE, format!("bytes={received}-"))
+                                .header(reqwest::header::IF_RANGE, validator);
+                            let resumed = tokio::select! {
                                 _ = cancellation.cancelled() => {
                                     let requested_pause = self.pause_requests.lock().map(|mut set| set.remove(&id)).unwrap_or(false);
                                     return Err(if requested_pause { "__DOWNLOADX_PAUSED__".into() } else { "__DOWNLOADX_CANCELLED__".into() });
                                 },
-                                _ = tokio::time::sleep(delay) => {}
+                                result = retry_request.send() => result.map_err(|e| format!("Automatic resume request failed: {e}"))?,
+                            };
+                            if crate::segmented::is_transient_server_status(resumed.status()) && retry_attempt < 3 {
+                                let delay = crate::segmented::transient_retry_delay(resumed.headers(), retry_attempt);
+                                drop(resumed);
+                                retry_attempt += 1;
+                                tokio::select! {
+                                    _ = cancellation.cancelled() => {
+                                        let requested_pause = self.pause_requests.lock().map(|mut set| set.remove(&id)).unwrap_or(false);
+                                        return Err(if requested_pause { "__DOWNLOADX_PAUSED__".into() } else { "__DOWNLOADX_CANCELLED__".into() });
+                                    },
+                                    _ = tokio::time::sleep(delay) => {}
+                                }
+                                continue;
                             }
-                            continue;
-                        }
+                            break resumed;
+                        };
                         if resumed.status() != reqwest::StatusCode::PARTIAL_CONTENT {
                             return Err(format!("Automatic resume refused HTTP {}; partial data was preserved.", resumed.status().as_u16()));
                         }
