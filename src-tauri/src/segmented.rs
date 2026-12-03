@@ -68,14 +68,14 @@ fn retry_after_duration(
 
 /// Retry transient server overload responses without treating them as malformed ranges.
 /// Honor either Retry-After form, capped at 60 seconds, with bounded fallback backoff.
-fn transient_retry_delay(headers: &HeaderMap, attempt: u64) -> std::time::Duration {
+pub(crate) fn transient_retry_delay(headers: &HeaderMap, attempt: u64) -> std::time::Duration {
     retry_after_duration(headers, std::time::SystemTime::now())
         .unwrap_or_default()
         .min(std::time::Duration::from_secs(60))
         .max(std::time::Duration::from_millis(250 * (attempt + 1)))
 }
 
-fn is_transient_server_status(status: StatusCode) -> bool {
+pub(crate) fn is_transient_server_status(status: StatusCode) -> bool {
     status == StatusCode::TOO_MANY_REQUESTS
         || status == StatusCode::SERVICE_UNAVAILABLE
         || status.is_server_error()

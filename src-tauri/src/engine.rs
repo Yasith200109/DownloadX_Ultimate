@@ -487,12 +487,33 @@ impl DownloadEngine {
                         .header(reqwest::header::IF_RANGE, validator);
                 }
             }
-            let response = tokio::select! {
-                _ = cancellation.cancelled() => {
-                    let requested_pause = self.pause_requests.lock().map(|mut set| set.remove(&id)).unwrap_or(false);
-                    return Err(if requested_pause { "__DOWNLOADX_PAUSED__".into() } else { "__DOWNLOADX_CANCELLED__".into() });
-                },
-                result = request.send() => result.map_err(|e| format!("Connection failed: {e}"))?,
+            // Retry transient server overload responses before consuming a body.
+            // The request is bodyless, so Reqwest can safely clone it for each attempt.
+            let mut retry_attempt = 0u64;
+            let response = loop {
+                let retry_request = request.try_clone()
+                    .ok_or_else(|| "Cannot safely retry this download request.".to_string())?;
+                let response = tokio::select! {
+                    _ = cancellation.cancelled() => {
+                        let requested_pause = self.pause_requests.lock().map(|mut set| set.remove(&id)).unwrap_or(false);
+                        return Err(if requested_pause { "__DOWNLOADX_PAUSED__".into() } else { "__DOWNLOADX_CANCELLED__".into() });
+                    },
+                    result = retry_request.send() => result.map_err(|e| format!("Connection failed: {e}"))?,
+                };
+                if crate::segmented::is_transient_server_status(response.status()) && retry_attempt < 3 {
+                    let delay = crate::segmented::transient_retry_delay(response.headers(), retry_attempt);
+                    drop(response);
+                    retry_attempt += 1;
+                    tokio::select! {
+                        _ = cancellation.cancelled() => {
+                            let requested_pause = self.pause_requests.lock().map(|mut set| set.remove(&id)).unwrap_or(false);
+                            return Err(if requested_pause { "__DOWNLOADX_PAUSED__".into() } else { "__DOWNLOADX_CANCELLED__".into() });
+                        },
+                        _ = tokio::time::sleep(delay) => {}
+                    }
+                    continue;
+                }
+                break response;
             };
             let status = response.status();
             let mut append = false;
@@ -811,6 +832,55 @@ mod tests {
             peer_addresses
         });
         (format!("http://{address}/sample.bin"), server)
+    }
+
+    async fn transient_retry_http_server() -> (String, tokio::task::JoinHandle<usize>) {
+        use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut transfer_attempts = 0usize;
+            for _ in 0..4 {
+                let Ok((mut socket, _)) = listener.accept().await else { break; };
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 1024];
+                loop {
+                    let count = socket.read(&mut buffer).await.unwrap();
+                    if count == 0 { break; }
+                    request.extend_from_slice(&buffer[..count]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") { break; }
+                }
+                let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
+                if request.starts_with("head ") {
+                    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nETag: \"retry-v1\"\r\nConnection: close\r\n\r\n").await.unwrap();
+                } else if request.contains("range: bytes=0-0") {
+                    socket.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nContent-Range: bytes 0-0/6\r\nETag: \"retry-v1\"\r\nConnection: close\r\n\r\na").await.unwrap();
+                } else {
+                    transfer_attempts += 1;
+                    if transfer_attempts == 1 {
+                        socket.write_all(b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                    } else {
+                        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nETag: \"retry-v1\"\r\nConnection: close\r\n\r\nabcdef").await.unwrap();
+                    }
+                }
+            }
+            transfer_attempts
+        });
+        (format!("http://{address}/retry.bin"), server)
+    }
+
+    #[tokio::test]
+    async fn single_stream_retries_transient_503_before_writing_body() {
+        let directory = std::env::temp_dir().join(format!(
+            "downloadx-single-retry-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let (url, server) = transient_retry_http_server().await;
+        let (engine, id) = test_engine("retry.bin", &directory, url.clone(), None).await;
+        engine.transfer(id, url, directory.clone(), CancellationToken::new()).await.unwrap();
+        assert_eq!(server.await.unwrap(), 2);
+        assert_eq!(std::fs::read(directory.join("retry.bin")).unwrap(), b"abcdef");
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[tokio::test]
