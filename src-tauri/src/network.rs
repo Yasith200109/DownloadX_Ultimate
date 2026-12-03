@@ -164,6 +164,20 @@ pub fn discover_adapters() -> Result<NetworkSnapshot, String> {
 }
 
 
+/// IPv6 link-local addresses need a scope/interface identifier that Reqwest's
+/// local_address(IpAddr) API cannot express. Keep them unavailable until the
+/// transfer connector can bind a socket to an explicit Windows interface index.
+pub fn is_supported_source_ip(address: std::net::IpAddr) -> bool {
+    match address {
+        std::net::IpAddr::V4(ip) => !ip.is_unspecified() && !ip.is_multicast(),
+        std::net::IpAddr::V6(ip) => {
+            let octets = ip.octets();
+            let link_local = octets[0] == 0xfe && (octets[1] & 0xc0) == 0x80;
+            !ip.is_unspecified() && !ip.is_multicast() && !link_local
+        }
+    }
+}
+
 /// Confirm that a source address belongs to an adapter that is currently up.
 pub fn address_is_on_up_adapter(address: &str, adapters: &[NetworkAdapter]) -> bool {
     let Ok(requested) = address.parse::<std::net::IpAddr>() else { return false; };
@@ -195,6 +209,18 @@ mod tests {
 
 
     #[test]
+    #[test]
+    #[test]
+    fn source_ip_support_excludes_scoped_ipv6_link_local_addresses() {
+        use std::net::IpAddr;
+        assert!(is_supported_source_ip("192.168.1.2".parse::<IpAddr>().unwrap()));
+        assert!(is_supported_source_ip("2001:db8::2".parse::<IpAddr>().unwrap()));
+        assert!(is_supported_source_ip("fd12:3456::2".parse::<IpAddr>().unwrap()));
+        assert!(!is_supported_source_ip("fe80::2".parse::<IpAddr>().unwrap()));
+        assert!(!is_supported_source_ip("ff02::1".parse::<IpAddr>().unwrap()));
+        assert!(!is_supported_source_ip("::".parse::<IpAddr>().unwrap()));
+    }
+
     fn source_address_must_belong_to_an_up_adapter() {
         let make = |id: &str, is_up: bool, ips: &[&str]| NetworkAdapter {
             id: id.into(), name: id.into(), description: String::new(),

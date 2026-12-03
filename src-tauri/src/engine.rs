@@ -120,8 +120,8 @@ impl DownloadEngine {
         if let Some(address) = local_address.as_deref() {
             let parsed = address.parse::<std::net::IpAddr>()
                 .map_err(|_| "The selected network source address is not a valid IP address.".to_string())?;
-            if parsed.is_unspecified() || parsed.is_multicast() {
-                return Err("Choose a usable unicast IP address assigned to a network adapter.".into());
+            if !crate::network::is_supported_source_ip(parsed) {
+                return Err("Choose a supported unicast source IP. IPv6 link-local addresses are not supported until interface-scoped socket binding is available.".into());
             }
             crate::network::validate_source_address(address)?;
         }
