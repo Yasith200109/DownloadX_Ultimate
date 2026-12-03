@@ -19,16 +19,16 @@ The command is read-only and performs a fresh OS enumeration on each invocation.
 
 ## Socket-binding progress
 
-A low-level Winsock option helper now encodes and applies IP_UNICAST_IF (IPv4, network byte order) and IPV6_UNICAST_IF (IPv6, host byte order) to an existing socket. Unit tests cover both encodings and reject interface index zero.
+A low-level Winsock option helper encodes and applies IP_UNICAST_IF (IPv4, network byte order) and IPV6_UNICAST_IF (IPv6, host byte order) to an existing socket. It remains a primitive for a future custom connector; it is not used by Reqwest.
 
-This helper is not yet connected to the Reqwest transfer client. Reqwest currently owns socket creation, and the engine does not yet inject a pre-configured socket. No download is routed through a selected adapter at this stage.
+The HTTP engine now supports optional per-transfer source-IP binding through Reqwest `ClientBuilder::local_address`. The selected local IP is persisted with download history and reused on resume. The same client is used by segmented workers and the single-stream fallback, so all connections in one transfer share the source address. Windows Reqwest does not expose its `interface()` binding option; source-IP binding is therefore not equivalent to pinning a Windows interface index. Windows routing still chooses the egress path, and actual egress/interface behavior must be verified on multi-adapter machines before claiming deterministic interface routing.
 
 ## Next steps
 
 1. Add periodic refresh and change notifications.
-2. Build a Windows socket creation/connect layer that applies the interface option before connect.
-3. Verify the actual egress path with local and controlled external tests for IPv4 and IPv6.
-4. Integrate the verified connector into the HTTP transfer client without weakening TLS, proxy, redirect, or cancellation behavior.
+2. Add Windows integration tests that verify source-IP binding on real sockets for IPv4 and IPv6.
+3. Verify actual egress interface selection on multi-adapter machines; do not equate source-IP binding with interface-index pinning.
+4. If deterministic interface selection is required, integrate a custom socket connector that applies the Winsock interface option before connect without weakening TLS, proxy, redirect, or cancellation behavior.
 5. Add per-interface health probes and failure detection.
 6. Add a fair scheduler across independent upstream connections.
 

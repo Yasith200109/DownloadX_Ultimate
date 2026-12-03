@@ -27,9 +27,10 @@ async fn probe_download(url: String) -> Result<DownloadProbe, String> {
 fn start_download(
     url: String,
     destination: String,
+    local_address: Option<String>,
     engine: State<'_, DownloadEngine>,
 ) -> Result<String, String> {
-    engine.start(url, destination)
+    engine.start(url, destination, local_address)
 }
 
 #[tauri::command]

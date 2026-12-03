@@ -113,7 +113,17 @@ impl DownloadEngine {
         items
     }
 
-    pub fn start(&self, raw_url: String, destination: String) -> Result<String, String> {
+    pub fn start(&self, raw_url: String, destination: String, local_address: Option<String>) -> Result<String, String> {
+        let local_address = local_address
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        if let Some(address) = local_address.as_deref() {
+            let parsed = address.parse::<std::net::IpAddr>()
+                .map_err(|_| "The selected network source address is not a valid IP address.".to_string())?;
+            if parsed.is_unspecified() || parsed.is_multicast() {
+                return Err("Choose a usable unicast IP address assigned to a network adapter.".into());
+            }
+        }
         let parsed = Url::parse(&raw_url).map_err(|_| "Enter a valid HTTP or HTTPS URL.".to_string())?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err("Only HTTP and HTTPS downloads are supported in this milestone.".into());
@@ -143,6 +153,7 @@ impl DownloadEngine {
             source_url: Some(raw_url.clone()),
             etag: None,
             last_modified: None,
+            local_address: local_address.clone(),
         };
         self.downloads
             .lock()
@@ -304,10 +315,25 @@ impl DownloadEngine {
         directory: PathBuf,
         cancellation: CancellationToken,
     ) -> Result<(), String> {
-        let (file_name, saved_etag, saved_modified) = {
+        let (file_name, saved_etag, saved_modified, selected_local_address) = {
             let map = self.downloads.lock().map_err(|_| "Download state is unavailable.")?;
             let item = map.get(&id).ok_or("Download task no longer exists.")?;
-            (item.file_name.clone(), item.etag.clone(), item.last_modified.clone())
+            (item.file_name.clone(), item.etag.clone(), item.last_modified.clone(), item.local_address.clone())
+        };
+        // Reqwest's local_address binds each newly-created socket to this adapter's
+        // local IP. It is supported on Windows; interface-name binding is not.
+        let transfer_client = if let Some(address) = selected_local_address.as_deref() {
+            let ip = address.parse::<std::net::IpAddr>()
+                .map_err(|_| "The saved network source IP is invalid; choose an adapter again.".to_string())?;
+            Client::builder()
+                .connect_timeout(Duration::from_secs(20))
+                .read_timeout(Duration::from_secs(60))
+                .user_agent("DownloadX Ultimate/0.1.0")
+                .local_address(ip)
+                .build()
+                .map_err(|error| format!("Could not bind the selected network source address: {error}"))?
+        } else {
+            self.client.clone()
         };
         fs::create_dir_all(&directory).await.map_err(|e| format!("Cannot create destination folder: {e}"))?;
         let final_path = directory.join(&file_name);
@@ -379,7 +405,7 @@ impl DownloadEngine {
                             if should_persist { let _ = telemetry_engine.persist(&telemetry_id); }
                         });
                         let assembled = crate::segmented::download_segmented(
-                            &self.client,
+                            &transfer_client,
                             &capabilities.final_url,
                             &directory,
                             &id,
@@ -445,7 +471,7 @@ impl DownloadEngine {
                 // leave old segment state beside a single-stream fallback.
                 crate::segmented::cleanup_segmented_state(&directory, &id).await?;
             }
-            let mut request = self.client.get(&url);
+            let mut request = transfer_client.get(&url);
             // A byte offset alone is not enough to prove that the remote object
             // is unchanged. Without a saved validator, restart from byte zero.
             if offset > 0 {
@@ -644,6 +670,7 @@ mod tests {
             source_url: None,
             etag: None,
             last_modified: None,
+            local_address: None,
         };
         engine.downloads.lock().unwrap().insert(item.id.clone(), item);
         engine.persist("history-test").unwrap();
@@ -677,6 +704,7 @@ mod tests {
             source_url: None,
             etag: None,
             last_modified: None,
+            local_address: None,
         };
         engine.downloads.lock().unwrap().insert(item.id.clone(), item);
         engine.persist("interrupted-test").unwrap();
@@ -716,6 +744,7 @@ mod tests {
             source_url: Some(source_url),
             etag,
             last_modified: None,
+            local_address: None,
         };
         engine.downloads.lock().unwrap().insert(id.clone(), item);
         (engine, id)

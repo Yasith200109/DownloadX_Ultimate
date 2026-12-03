@@ -48,6 +48,9 @@ pub struct DownloadSummary {
     pub etag: Option<String>,
     #[serde(default)]
     pub last_modified: Option<String>,
+    /// Optional local source IP used to bind every HTTP socket for this transfer.
+    #[serde(default)]
+    pub local_address: Option<String>,
 }
 
 impl DownloadSummary {
@@ -79,6 +82,7 @@ mod tests {
             source_url: None,
             etag: None,
             last_modified: None,
+            local_address: None,
         };
         assert_eq!(item.progress_fraction(), 1.0);
     }
@@ -102,6 +106,7 @@ mod tests {
         assert_eq!(item.source_url, None);
         assert_eq!(item.etag, None);
         assert_eq!(item.last_modified, None);
+        assert_eq!(item.local_address, None);
     }
 
     #[test]
