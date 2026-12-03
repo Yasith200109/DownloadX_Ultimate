@@ -4,11 +4,11 @@ use reqwest::Client;
 use rusqlite::{params, Connection};
 use std::{
     collections::{HashMap, HashSet},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::{fs, fs::OpenOptions, io::{AsyncSeekExt, AsyncWriteExt}, sync::Semaphore};
+use tokio::{fs, fs::OpenOptions, io::AsyncWriteExt, sync::Semaphore};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 use uuid::Uuid;

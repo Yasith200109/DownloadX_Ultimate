@@ -197,7 +197,7 @@ mod tests {
         assert_eq!(result.file_name, "final.bin");
         assert_eq!(result.status_code, 206);
         assert!(result.supports_ranges);
-        assert_eq!(result.etag.as_deref(), Some("\\"redirect-v1\\""));
+        assert_eq!(result.etag.as_deref(), Some("\"redirect-v1\""));
     }
 
     #[test]
