@@ -210,6 +210,11 @@ impl DownloadEngine {
             return Err("Only paused, interrupted or failed downloads can be resumed.".into());
         }
         let url = item.source_url.clone().ok_or("This history item has no saved source URL and cannot be resumed.")?;
+        // The saved source IP may have disappeared or moved while the app was closed.
+        // Revalidate before changing state or spawning the transfer.
+        if let Some(address) = item.local_address.as_deref() {
+            crate::network::validate_source_address(address)?;
+        }
         let directory = PathBuf::from(&item.destination);
         if let Ok(mut map) = self.downloads.lock() { if let Some(value) = map.get_mut(id) { value.state = DownloadState::Connecting; value.bytes_per_second = 0; } }
         self.persist(id)?;
