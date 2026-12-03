@@ -114,7 +114,7 @@ mod windows_socket_tests {
         };
         assert_eq!(result, 0, "getsockopt(IP_UNICAST_IF) should succeed");
         assert_eq!(length as usize, size_of::<u32>());
-        assert_eq!(actual.to_ne_bytes(), LOOPBACK_INTERFACE_INDEX.to_be_bytes());
+        assert_eq!(actual, LOOPBACK_INTERFACE_INDEX, "Winsock read-back should report the configured interface index");
     }
 
     #[test]
