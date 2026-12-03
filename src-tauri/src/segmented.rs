@@ -913,4 +913,102 @@ mod tests {
         let _ = tokio::fs::remove_dir_all(directory).await;
     }
 
+
+    #[tokio::test]
+    async fn hard_process_kill_preserves_only_durable_segment_for_restart() {
+        const HELPER_ENV: &str = "DOWNLOADX_CRASH_HELPER_DIR";
+        const TEST_NAME: &str = "segmented::tests::hard_process_kill_preserves_only_durable_segment_for_restart";
+
+        // The child process writes a real manifest, segment and synced completion
+        // marker, signals readiness, then remains alive until the parent kills it.
+        if let Ok(raw_dir) = std::env::var(HELPER_ENV) {
+            let directory = std::path::PathBuf::from(raw_dir);
+            tokio::fs::create_dir_all(&directory).await.unwrap();
+            let ranges = plan_segments(3 * MIN_SEGMENT_SIZE, 3).unwrap();
+            let manifest = SegmentResumeManifest {
+                version: 1,
+                resource_url: "https://example.test/crash-recovery.bin".into(),
+                total_bytes: 3 * MIN_SEGMENT_SIZE,
+                connections: 3,
+                etag: Some("\\"crash-v1\\"".into()),
+                last_modified: None,
+            };
+            let (existing, bytes) =
+                prepare_resume_segments(&directory, "crash-test", &manifest, &ranges).await.unwrap();
+            assert!(existing.is_empty());
+            assert_eq!(bytes, 0);
+
+            let completed = ranges[0];
+            let payload = vec![0x5a; completed.len() as usize];
+            let mut file = tokio::fs::File::create(segment_file(&directory, "crash-test", completed.index)).await.unwrap();
+            use tokio::io::AsyncWriteExt;
+            file.write_all(&payload).await.unwrap();
+            file.flush().await.unwrap();
+            file.sync_all().await.unwrap();
+            drop(file);
+            write_segment_marker(&directory, "crash-test", completed).await.unwrap();
+            tokio::fs::write(directory.join("child-ready"), b"durable-state-written").await.unwrap();
+
+            // Simulate an application that is still alive after its last durable
+            // segment commit. The parent terminates this process at OS level.
+            std::future::pending::<()>().await;
+            return;
+        }
+
+        let directory = std::env::temp_dir().join(format!(
+            "downloadx-hard-kill-{}",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        tokio::fs::create_dir_all(&directory).await.unwrap();
+        let executable = std::env::current_exe().unwrap();
+        let mut child = std::process::Command::new(executable)
+            .arg("--exact")
+            .arg(TEST_NAME)
+            .arg("--nocapture")
+            .env(HELPER_ENV, &directory)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::inherit())
+            .spawn()
+            .expect("could not start crash-recovery helper process");
+
+        let ready = directory.join("child-ready");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            if ready.exists() { break; }
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!("crash helper exited before durable state was ready: {status}");
+            }
+            assert!(std::time::Instant::now() < deadline, "crash helper did not persist its segment in time");
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+
+        // This is an actual child-process termination, not an in-memory restart.
+        child.kill().expect("could not terminate crash helper process");
+        let status = child.wait().expect("could not reap crash helper process");
+        assert!(!status.success(), "the helper should have been terminated before normal test completion");
+
+        let ranges = plan_segments(3 * MIN_SEGMENT_SIZE, 3).unwrap();
+        let manifest = SegmentResumeManifest {
+            version: 1,
+            resource_url: "https://example.test/crash-recovery.bin".into(),
+            total_bytes: 3 * MIN_SEGMENT_SIZE,
+            connections: 3,
+            etag: Some("\\"crash-v1\\"".into()),
+            last_modified: None,
+        };
+        let (recovered, recovered_bytes) =
+            prepare_resume_segments(&directory, "crash-test", &manifest, &ranges).await.unwrap();
+        assert_eq!(recovered.len(), 1, "only the segment committed before process death should recover");
+        assert_eq!(recovered[0].0, ranges[0].index);
+        assert_eq!(recovered_bytes, ranges[0].len());
+        assert_eq!(
+            tokio::fs::read(&recovered[0].1).await.unwrap(),
+            vec![0x5a; ranges[0].len() as usize],
+            "recovered segment bytes must survive process termination exactly"
+        );
+
+        cleanup_segmented_state(&directory, "crash-test").await.unwrap();
+        let _ = tokio::fs::remove_dir_all(directory).await;
+    }
+
 }
