@@ -930,7 +930,7 @@ mod tests {
                 resource_url: "https://example.test/crash-recovery.bin".into(),
                 total_bytes: 3 * MIN_SEGMENT_SIZE,
                 connections: 3,
-                etag: Some("\\"crash-v1\\"".into()),
+                etag: Some("\"crash-v1\"".into()),
                 last_modified: None,
             };
             let (existing, bytes) =
@@ -993,7 +993,7 @@ mod tests {
             resource_url: "https://example.test/crash-recovery.bin".into(),
             total_bytes: 3 * MIN_SEGMENT_SIZE,
             connections: 3,
-            etag: Some("\\"crash-v1\\"".into()),
+            etag: Some("\"crash-v1\"".into()),
             last_modified: None,
         };
         let (recovered, recovered_bytes) =
