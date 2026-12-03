@@ -35,3 +35,12 @@ The HTTP engine now supports optional per-transfer source-IP binding through Req
 ## Important networking constraint
 
 Multiple adapters do not automatically mean multiple internet connections. Wi-Fi and Ethernet connected to the same upstream router usually share the same ISP bottleneck. The scheduler must distinguish independent uplinks and must never claim aggregate bandwidth without measured evidence.
+
+
+## Source address selection
+
+- The Add Download source selector offers addresses from operational adapters, including active adapters without a default gateway.
+- IPv4 and non-link-local IPv6 addresses can be selected when they are assigned to an operational adapter.
+- IPv6 link-local addresses (including scoped addresses), unspecified, loopback and multicast IPv6 addresses are not offered in the UI.
+- Backend validation independently confirms the selected IP belongs to a currently operational adapter before starting the transfer.
+- IPv6 source-address selection uses Reqwest local-address binding. It does not yet pin the socket to a Windows interface index; Windows routing still determines the egress interface.
