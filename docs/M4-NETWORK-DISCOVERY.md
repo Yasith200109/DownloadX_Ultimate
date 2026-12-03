@@ -10,7 +10,7 @@ This milestone adds read-only Windows adapter discovery through the Windows IP H
 - Adapter description and type (Ethernet, Wi-Fi, PPP, tunnel, loopback, etc.)
 - Operational status and whether the adapter is up
 - Local IP addresses and configured gateways
-- IPv6 interface index
+- IPv4 and IPv6 interface indices (GUID-matched from Windows IP Helper)
 - IPv4/IPv6 route metrics
 - Receive/transmit link speeds reported by Windows
 - Snapshot counts for operational adapters and operational adapters with a gateway

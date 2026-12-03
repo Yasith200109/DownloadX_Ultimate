@@ -1,4 +1,13 @@
 use serde::Serialize;
+
+#[cfg(windows)]
+use std::{collections::HashMap, ffi::CStr};
+#[cfg(windows)]
+use windows_sys::Win32::{
+    Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS},
+    NetworkManagement::IpHelper::{GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH},
+    Networking::WinSock::AF_UNSPEC,
+};
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkAdapter {
@@ -12,6 +21,7 @@ pub struct NetworkAdapter {
     pub has_gateway: bool,
     pub ip_addresses: Vec<String>,
     pub gateways: Vec<String>,
+    pub ipv4_index: u32,
     pub ipv6_index: u32,
     pub ipv4_metric: u32,
     pub ipv6_metric: u32,
@@ -64,7 +74,51 @@ fn operational_status(value: ipconfig::OperStatus) -> &'static str {
 }
 
 #[cfg(windows)]
+fn discover_ipv4_indices() -> Result<HashMap<String, u32>, String> {
+    // ipconfig 0.3 exposes IPv6IfIndex but not IPv4 IfIndex. Read the latter
+    // from GetAdaptersAddresses and join by the stable adapter GUID/name.
+    unsafe {
+        let mut buffer_len = 16 * 1024u32;
+        let mut buffer = Vec::<u8>::new();
+        let mut status = ERROR_BUFFER_OVERFLOW;
+
+        while status == ERROR_BUFFER_OVERFLOW {
+            buffer.resize(buffer_len as usize, 0);
+            status = GetAdaptersAddresses(
+                AF_UNSPEC as u32,
+                0,
+                std::ptr::null(),
+                buffer.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
+                &mut buffer_len,
+            );
+        }
+
+        if status != ERROR_SUCCESS {
+            return Err(format!("IPv4 interface-index discovery failed with Windows error {status}."));
+        }
+
+        let mut indices = HashMap::new();
+        let mut current = buffer.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+        while !current.is_null() {
+            let adapter = current.read_unaligned();
+            if !adapter.AdapterName.is_null() {
+                let name = CStr::from_ptr(adapter.AdapterName.cast())
+                    .to_string_lossy()
+                    .into_owned();
+                let ipv4_index = adapter.Anonymous1.Anonymous.IfIndex;
+                if ipv4_index != 0 {
+                    indices.insert(name, ipv4_index);
+                }
+            }
+            current = adapter.Next;
+        }
+        Ok(indices)
+    }
+}
+
+#[cfg(windows)]
 pub fn discover_adapters() -> Result<NetworkSnapshot, String> {
+    let ipv4_indices = discover_ipv4_indices()?;
     let system_adapters = ipconfig::get_adapters()
         .map_err(|error| format!("Windows network adapter discovery failed: {error}"))?;
 
@@ -83,6 +137,7 @@ pub fn discover_adapters() -> Result<NetworkSnapshot, String> {
                 has_gateway: !gateways.is_empty(),
                 ip_addresses: adapter.ip_addresses().iter().map(ToString::to_string).collect(),
                 gateways,
+                ipv4_index: ipv4_indices.get(adapter.adapter_name()).copied().unwrap_or(0),
                 ipv6_index: adapter.ipv6_if_index(),
                 ipv4_metric: adapter.ipv4_metric(),
                 ipv6_metric: adapter.ipv6_metric(),
@@ -130,6 +185,7 @@ mod tests {
                 has_gateway: true,
                 ip_addresses: vec!["192.168.1.20".into()],
                 gateways: vec!["192.168.1.1".into()],
+                ipv4_index: 12,
                 ipv6_index: 7,
                 ipv4_metric: 25,
                 ipv6_metric: 25,
@@ -146,6 +202,7 @@ mod tests {
                 has_gateway: false,
                 ip_addresses: vec![],
                 gateways: vec![],
+                ipv4_index: 0,
                 ipv6_index: 0,
                 ipv4_metric: 0,
                 ipv6_metric: 0,
