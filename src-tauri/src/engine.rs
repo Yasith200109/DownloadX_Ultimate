@@ -577,7 +577,67 @@ impl DownloadEngine {
                     value = stream.next() => value,
                 };
                 let Some(next) = next else { break; };
-                let chunk = next.map_err(|e| format!("Transfer interrupted: {e}"))?;
+                let chunk = match next {
+                    Ok(chunk) => chunk,
+                    Err(stream_error) => {
+                        // A dropped response body can be resumed only from an exact
+                        // byte offset protected by the same strong/weak HTTP validator.
+                        let validator = saved_etag.as_deref().or(saved_modified.as_deref())
+                            .ok_or_else(|| format!("Transfer interrupted and the server supplied no validator for safe automatic resume: {stream_error}"))?;
+                        file.flush().await.map_err(|e| format!("Cannot flush interrupted download: {e}"))?;
+                        file.sync_all().await.map_err(|e| format!("Cannot sync interrupted download: {e}"))?;
+                        if retry_attempt >= 3 {
+                            return Err(format!("Transfer interrupted after {retry_attempt} automatic resume attempts: {stream_error}"));
+                        }
+                        let retry_request = transfer_client.get(&url)
+                            .header(reqwest::header::RANGE, format!("bytes={received}-"))
+                            .header(reqwest::header::IF_RANGE, validator);
+                        let resumed = tokio::select! {
+                            _ = cancellation.cancelled() => {
+                                let requested_pause = self.pause_requests.lock().map(|mut set| set.remove(&id)).unwrap_or(false);
+                                return Err(if requested_pause { "__DOWNLOADX_PAUSED__".into() } else { "__DOWNLOADX_CANCELLED__".into() });
+                            },
+                            result = retry_request.send() => result.map_err(|e| format!("Automatic resume request failed: {e}"))?,
+                        };
+                        if crate::segmented::is_transient_server_status(resumed.status()) {
+                            let delay = crate::segmented::transient_retry_delay(resumed.headers(), retry_attempt);
+                            drop(resumed);
+                            retry_attempt += 1;
+                            tokio::select! {
+                                _ = cancellation.cancelled() => {
+                                    let requested_pause = self.pause_requests.lock().map(|mut set| set.remove(&id)).unwrap_or(false);
+                                    return Err(if requested_pause { "__DOWNLOADX_PAUSED__".into() } else { "__DOWNLOADX_CANCELLED__".into() });
+                                },
+                                _ = tokio::time::sleep(delay) => {}
+                            }
+                            continue;
+                        }
+                        if resumed.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+                            return Err(format!("Automatic resume refused HTTP {}; partial data was preserved.", resumed.status().as_u16()));
+                        }
+                        let range_header = resumed.headers().get(reqwest::header::CONTENT_RANGE)
+                            .and_then(|value| value.to_str().ok())
+                            .ok_or("Automatic resume response omitted Content-Range; partial data was preserved.")?;
+                        let (range_start, range_end, range_total) = parse_content_range(range_header)
+                            .ok_or("Automatic resume response had an invalid Content-Range; partial data was preserved.")?;
+                        if range_start != received || range_end + 1 != range_total
+                            || total.is_some_and(|expected| expected != range_total) {
+                            return Err("Automatic resume response did not continue at the exact saved offset; partial data was preserved.".into());
+                        }
+                        let resumed_etag = resumed.headers().get(reqwest::header::ETAG).and_then(|value| value.to_str().ok());
+                        let resumed_modified = resumed.headers().get(reqwest::header::LAST_MODIFIED).and_then(|value| value.to_str().ok());
+                        if (saved_etag.is_some() && resumed_etag != saved_etag.as_deref())
+                            || (saved_etag.is_none() && saved_modified.is_some() && resumed_modified != saved_modified.as_deref()) {
+                            return Err("Remote validator changed during automatic resume; partial data was preserved.".into());
+                        }
+                        if resumed.content_length().is_some_and(|length| length != range_end - range_start + 1) {
+                            return Err("Automatic resume response length did not match Content-Range; partial data was preserved.".into());
+                        }
+                        retry_attempt += 1;
+                        stream = resumed.bytes_stream();
+                        continue;
+                    }
+                };
                 file.write_all(&chunk).await.map_err(|e| format!("Disk write failed: {e}"))?;
                 received = received.saturating_add(chunk.len() as u64);
                 if let Ok(mut map) = self.downloads.lock() {
@@ -880,6 +940,58 @@ mod tests {
         engine.transfer(id, url, directory.clone(), CancellationToken::new()).await.unwrap();
         assert_eq!(server.await.unwrap(), 2);
         assert_eq!(std::fs::read(directory.join("retry.bin")).unwrap(), b"abcdef");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    async fn interrupted_body_resume_server() -> (String, tokio::task::JoinHandle<(usize, bool)>) {
+        use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut transfer_attempts = 0usize;
+            let mut saw_if_range = false;
+            for _ in 0..4 {
+                let Ok((mut socket, _)) = listener.accept().await else { break; };
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 1024];
+                loop {
+                    let count = socket.read(&mut buffer).await.unwrap();
+                    if count == 0 { break; }
+                    request.extend_from_slice(&buffer[..count]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") { break; }
+                }
+                let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
+                if request.starts_with("head ") {
+                    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nETag: \"resume-v1\"\r\nConnection: close\r\n\r\n").await.unwrap();
+                } else if request.contains("range: bytes=0-0") {
+                    socket.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nContent-Range: bytes 0-0/6\r\nETag: \"resume-v1\"\r\nConnection: close\r\n\r\na").await.unwrap();
+                } else if request.starts_with("get ") && request.contains("range: bytes=3-") {
+                    transfer_attempts += 1;
+                    saw_if_range = request.contains("if-range: \"resume-v1\"");
+                    socket.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\nContent-Range: bytes 3-5/6\r\nETag: \"resume-v1\"\r\nConnection: close\r\n\r\ndef").await.unwrap();
+                } else {
+                    transfer_attempts += 1;
+                    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nETag: \"resume-v1\"\r\nConnection: close\r\n\r\nabc").await.unwrap();
+                }
+            }
+            (transfer_attempts, saw_if_range)
+        });
+        (format!("http://{address}/resume.bin"), server)
+    }
+
+    #[tokio::test]
+    async fn resumes_interrupted_single_stream_body_from_validated_offset() {
+        let directory = std::env::temp_dir().join(format!(
+            "downloadx-body-resume-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let (url, server) = interrupted_body_resume_server().await;
+        let (engine, id) = test_engine("resume.bin", &directory, url.clone(), None).await;
+        engine.transfer(id, url, directory.clone(), CancellationToken::new()).await.unwrap();
+        let (attempts, saw_if_range) = server.await.unwrap();
+        assert_eq!(attempts, 2);
+        assert!(saw_if_range, "automatic continuation must send the saved If-Range validator");
+        assert_eq!(std::fs::read(directory.join("resume.bin")).unwrap(), b"abcdef");
         let _ = std::fs::remove_dir_all(directory);
     }
 
