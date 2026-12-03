@@ -1,8 +1,17 @@
 mod engine;
+mod network;
+mod network_binding;
+mod probe;
+pub mod segmented;
 
-use downloadx_core::DownloadSummary;
+use downloadx_core::{DownloadProbe, DownloadSummary};
 use engine::DownloadEngine;
 use tauri::{Manager, State};
+
+#[tauri::command]
+fn get_network_adapters() -> Result<network::NetworkSnapshot, String> {
+    network::discover_adapters()
+}
 
 #[tauri::command]
 fn get_downloads(engine: State<'_, DownloadEngine>) -> Vec<DownloadSummary> {
@@ -10,12 +19,28 @@ fn get_downloads(engine: State<'_, DownloadEngine>) -> Vec<DownloadSummary> {
 }
 
 #[tauri::command]
+async fn probe_download(url: String) -> Result<DownloadProbe, String> {
+    probe::probe(&url).await
+}
+
+#[tauri::command]
 fn start_download(
     url: String,
     destination: String,
+    local_address: Option<String>,
     engine: State<'_, DownloadEngine>,
 ) -> Result<String, String> {
-    engine.start(url, destination)
+    engine.start(url, destination, local_address)
+}
+
+#[tauri::command]
+fn pause_download(id: String, engine: State<'_, DownloadEngine>) -> Result<(), String> {
+    engine.pause(&id)
+}
+
+#[tauri::command]
+fn resume_download(id: String, engine: State<'_, DownloadEngine>) -> Result<(), String> {
+    engine.resume(&id)
 }
 
 #[tauri::command]
@@ -36,7 +61,11 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_downloads,
+            get_network_adapters,
+            probe_download,
             start_download,
+            pause_download,
+            resume_download,
             cancel_download
         ])
         .run(tauri::generate_context!())

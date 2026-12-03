@@ -14,18 +14,36 @@ A feature is complete only when implemented, automatically tested, and documente
 - [x] Temporary-file and finalization flow
 - [x] Cancel during connection and transfer
 - [x] SQLite download history and startup interruption recovery
-- [ ] Server capability probing and range fallbacks
-- [ ] Pause, resume
-- [ ] ETag / Last-Modified validation
-- [ ] Retry policy, timeouts, redirect handling
-- [ ] Integration tests against controllable local HTTP server
+- [x] HTTP capability probe with verified byte-range response and redirect metadata
+- [x] UI integration for link inspection
+- [x] Pause, resume with retained partial files (initial HTTP implementation)
+- [x] ETag / Last-Modified validation before continuation (If-Range + response checks)
+- [ ] Crash-recovery end-to-end test with a real partial file and server
+- [x] Preserve partial files after recoverable failures and allow retry/resume from Failed state
+- [x] Explicit cancel clears a pending pause request before cancelling
+- [x] Bounded retry for transient segmented 429/5xx responses with Retry-After delta-seconds and HTTP-date support, a 60-second cap, and cancellation-aware waits
+- [x] Bounded single-stream retry for transient HTTP 429/5xx responses (3 attempts, Retry-After/backoff, cancellation-aware)
+- [ ] Review transfer redirect-policy parity and safety separately from the bounded link-probe redirect policy (link-probe redirects are explicitly bounded to 10 and covered by a final-URL integration test)
+- [x] Parse both delta-seconds and HTTP-date Retry-After values for segmented transient retries (60-second cap)
+- [x] Integration tests against controllable local HTTP server
 
 ## M2 — Segmented and adaptive engine
-- [ ] Strict Content-Range validation
-- [ ] Shared work queue and adaptive stream controller
-- [ ] Per-host and global connection budgets
+- [x] Balanced segment planner with bounded 1–128 connection planning
+- [x] Strict per-segment Content-Range, size and resource-validator checks
+- [x] Concurrent segment workers with bounded retries and backoff
+- [x] Durable segment manifest and per-segment completion markers for pause/process recovery
+- [x] Restart-boundary integration test: durable manifest + completed segment survive loss of in-memory state; resumed transfer fetches only missing ranges and verifies the assembled bytes
+- [ ] Hard process-kill test in a separate helper process, including recovery after OS-level termination
+- [x] Retry transient 429/5xx segment responses (bounded 3 attempts; Retry-After delta-seconds capped at 60 seconds)
+- [x] Integration test: HTTP 503 with Retry-After followed by successful 206 response
+- [x] Atomic segment merge and final size verification
+- [x] Live aggregate byte/progress/throughput telemetry for active segments
+- [x] Per-transfer adaptive ramp-up: begin with up to two workers, add one slot after each completed segment, and freeze growth when the server returns a transient overload response
+- [ ] Shared work queue with live downshift/slow-tail handling and disk backpressure
+- [x] Process-wide segmented connection budget (16 in-flight segment requests shared across concurrent downloads)
+- [ ] Per-host adaptive connection budgets
 - [ ] Slow-chunk detection and bounded hedging
-- [ ] Disk backpressure monitoring and crash-safe chunk persistence
+- [ ] Disk backpressure monitoring
 - [ ] Benchmarks at 1 / 2 / 4 / 8 / 16 / 32 connections
 
 ## M3 — IDM-style workflows
@@ -37,8 +55,10 @@ A feature is complete only when implemented, automatically tested, and documente
 - [ ] Proxy, cookies, credentials and per-site rules
 
 ## M4 — Plexo-inspired network intelligence
-- [ ] Interface discovery and live telemetry
-- [ ] Per-interface routing / socket binding on Windows
+- [x] Windows network adapter discovery API (read-only snapshot; Windows CI build verified)
+- [ ] Periodic interface refresh and change notifications
+- [x] IPv4 + IPv6 interface-index mapping (GUID-matched IPv4 `IfIndex` via `GetAdaptersAddresses`)
+- [ ] Per-interface routing / socket binding on Windows (Winsock option primitive implemented; live-socket option tests added; HTTP connector integration and outbound egress verification pending)
 - [ ] Independent-uplink multi-network scheduler
 - [ ] Per-network limits and failover tests
 
@@ -56,4 +76,4 @@ A feature is complete only when implemented, automatically tested, and documente
 - [ ] Security and dependency/license audit
 - [ ] Long-running stress tests and release checklist
 
-Release gates: no known data-loss or silent-corruption bugs; resume tests cover changed resources, missing range support, expired links, and process interruption; benchmarks report median/p95 throughput, completion time, retry bytes, CPU/RAM, and disk latency; installer tested on clean Windows 10/11 x64 machines.
+Release gates: no known data-loss or silent-corruption bugs; resume tests cover changed resources, missing range support, expired links and process interruption; benchmarks report median/p95 throughput, completion time, retry bytes, CPU/RAM and disk latency; installer tested on clean Windows 10/11 x64 machines.
