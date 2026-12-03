@@ -123,6 +123,7 @@ impl DownloadEngine {
             if parsed.is_unspecified() || parsed.is_multicast() {
                 return Err("Choose a usable unicast IP address assigned to a network adapter.".into());
             }
+            crate::network::validate_source_address(address)?;
         }
         let parsed = Url::parse(&raw_url).map_err(|_| "Enter a valid HTTP or HTTPS URL.".to_string())?;
         if !matches!(parsed.scheme(), "http" | "https") {

@@ -163,6 +163,27 @@ pub fn discover_adapters() -> Result<NetworkSnapshot, String> {
     })
 }
 
+
+/// Confirm that a source address belongs to an adapter that is currently up.
+pub fn address_is_on_up_adapter(address: &str, adapters: &[NetworkAdapter]) -> bool {
+    let Ok(requested) = address.parse::<std::net::IpAddr>() else { return false; };
+    adapters.iter().any(|adapter| {
+        adapter.is_up && adapter.ip_addresses.iter().any(|candidate| {
+            candidate.parse::<std::net::IpAddr>().ok() == Some(requested)
+        })
+    })
+}
+
+/// Validate a selected source IP against the live adapter snapshot.
+pub fn validate_source_address(address: &str) -> Result<(), String> {
+    let snapshot = discover_adapters()?;
+    if address_is_on_up_adapter(address, &snapshot.adapters) {
+        Ok(())
+    } else {
+        Err("The selected source IP is not assigned to a currently active network adapter. Refresh Network Studio and choose an active adapter address.".into())
+    }
+}
+
 #[cfg(not(windows))]
 pub fn discover_adapters() -> Result<NetworkSnapshot, String> {
     Err("Network adapter discovery is currently supported on Windows only.".into())
@@ -171,6 +192,27 @@ pub fn discover_adapters() -> Result<NetworkSnapshot, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
+    #[test]
+    fn source_address_must_belong_to_an_up_adapter() {
+        let make = |id: &str, is_up: bool, ips: &[&str]| NetworkAdapter {
+            id: id.into(), name: id.into(), description: String::new(),
+            adapter_type: "ethernet".into(), operational_status: "up".into(),
+            is_up, has_gateway: false, ip_addresses: ips.iter().map(|ip| (*ip).into()).collect(),
+            gateways: vec![], ipv4_index: 0, ipv6_index: 0, ipv4_metric: 0, ipv6_metric: 0,
+            receive_link_speed_bps: 0, transmit_link_speed_bps: 0,
+        };
+        let adapters = vec![
+            make("wifi", true, &["192.168.1.25", "2001:db8::25"]),
+            make("disabled", false, &["10.0.0.8"]),
+        ];
+        assert!(address_is_on_up_adapter("192.168.1.25", &adapters));
+        assert!(address_is_on_up_adapter("2001:db8::25", &adapters));
+        assert!(!address_is_on_up_adapter("10.0.0.8", &adapters));
+        assert!(!address_is_on_up_adapter("192.168.1.99", &adapters));
+        assert!(!address_is_on_up_adapter("not-an-ip", &adapters));
+    }
 
     #[test]
     fn adapter_snapshot_counts_only_operational_and_gateway_adapters() {
