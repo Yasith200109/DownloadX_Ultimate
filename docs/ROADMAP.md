@@ -57,7 +57,7 @@ A feature is complete only when implemented, automatically tested, and documente
 - [x] Windows network adapter discovery API (read-only snapshot; Windows CI build verified)
 - [ ] Periodic interface refresh and change notifications
 - [x] IPv4 + IPv6 interface-index mapping (GUID-matched IPv4 `IfIndex` via `GetAdaptersAddresses`)
-- [ ] Per-interface routing / socket binding on Windows (Winsock option helper added; HTTP connector integration and egress verification pending)
+- [ ] Per-interface routing / socket binding on Windows (Winsock option primitive implemented; live-socket option tests added; HTTP connector integration and outbound egress verification pending)
 - [ ] Independent-uplink multi-network scheduler
 - [ ] Per-network limits and failover tests
 
@@ -76,11 +76,3 @@ A feature is complete only when implemented, automatically tested, and documente
 - [ ] Long-running stress tests and release checklist
 
 Release gates: no known data-loss or silent-corruption bugs; resume tests cover changed resources, missing range support, expired links and process interruption; benchmarks report median/p95 throughput, completion time, retry bytes, CPU/RAM and disk latency; installer tested on clean Windows 10/11 x64 machines.
-
-
-### M4.2 — Per-transfer source address binding
-
-- Added an optional network-source IP selector to the new-download flow.
-- Persisted the selected local source IP with download history so resume uses the same source address.
-- Reused one source-bound Reqwest client across segmented and single-stream requests.
-- This is source-IP binding, not guaranteed Windows interface-index pinning or multi-ISP bandwidth aggregation. Actual egress verification and a custom Winsock connector remain pending.

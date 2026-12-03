@@ -77,3 +77,68 @@ mod tests {
         assert_eq!(encode_interface_index(IpFamily::V6, 0), Err(BindingError::ZeroInterfaceIndex));
     }
 }
+
+/// These Windows-only tests exercise the real Winsock options on live sockets
+/// and read the values back. They verify socket configuration, not outbound
+/// routing or HTTP-client integration.
+#[cfg(all(test, windows))]
+mod windows_socket_tests {
+    use super::{apply_interface_to_socket, IpFamily};
+    use std::{mem::size_of, os::windows::io::AsRawSocket};
+    use windows_sys::Win32::Networking::WinSock::{
+        getsockopt, IPPROTO_IP, IPPROTO_IPV6, IP_UNICAST_IF, IPV6_UNICAST_IF,
+        SOCKET,
+    };
+
+    const LOOPBACK_INTERFACE_INDEX: u32 = 1;
+
+    #[test]
+    fn ipv4_interface_option_is_applied_to_a_live_winsock_socket() {
+        let socket = tokio::net::TcpSocket::new_v4()
+            .expect("Windows IPv4 socket should be available");
+        let raw_socket = socket.as_raw_socket() as SOCKET;
+
+        apply_interface_to_socket(raw_socket, IpFamily::V4, LOOPBACK_INTERFACE_INDEX)
+            .expect("IP_UNICAST_IF should accept the Windows loopback interface index");
+
+        let mut actual = 0u32;
+        let mut length = size_of::<u32>() as i32;
+        let result = unsafe {
+            getsockopt(
+                raw_socket,
+                IPPROTO_IP,
+                IP_UNICAST_IF,
+                (&mut actual as *mut u32).cast(),
+                &mut length,
+            )
+        };
+        assert_eq!(result, 0, "getsockopt(IP_UNICAST_IF) should succeed");
+        assert_eq!(length as usize, size_of::<u32>());
+        assert_eq!(actual.to_ne_bytes(), LOOPBACK_INTERFACE_INDEX.to_be_bytes());
+    }
+
+    #[test]
+    fn ipv6_interface_option_is_applied_to_a_live_winsock_socket() {
+        let socket = tokio::net::TcpSocket::new_v6()
+            .expect("Windows IPv6 socket should be available");
+        let raw_socket = socket.as_raw_socket() as SOCKET;
+
+        apply_interface_to_socket(raw_socket, IpFamily::V6, LOOPBACK_INTERFACE_INDEX)
+            .expect("IPV6_UNICAST_IF should accept the Windows loopback interface index");
+
+        let mut actual = 0u32;
+        let mut length = size_of::<u32>() as i32;
+        let result = unsafe {
+            getsockopt(
+                raw_socket,
+                IPPROTO_IPV6,
+                IPV6_UNICAST_IF,
+                (&mut actual as *mut u32).cast(),
+                &mut length,
+            )
+        };
+        assert_eq!(result, 0, "getsockopt(IPV6_UNICAST_IF) should succeed");
+        assert_eq!(length as usize, size_of::<u32>());
+        assert_eq!(actual, LOOPBACK_INTERFACE_INDEX);
+    }
+}
