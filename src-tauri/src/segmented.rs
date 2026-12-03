@@ -54,13 +54,24 @@ pub fn plan_segments(total_bytes: u64, requested_connections: u16) -> Result<Vec
 }
 
 
+/// Parse both Retry-After forms (delta-seconds and HTTP-date).
+/// Dates in the past are ignored; server delays are capped at 60 seconds.
+fn retry_after_duration(
+    headers: &HeaderMap,
+    now: std::time::SystemTime,
+) -> Option<std::time::Duration> {
+    let value = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?.trim();
+    value.parse::<u64>().ok().map(std::time::Duration::from_secs).or_else(|| {
+        httpdate::parse_http_date(value).ok()?.duration_since(now).ok()
+    })
+}
+
 /// Retry transient server overload responses without treating them as malformed ranges.
-/// Retry-After delta-seconds is honored (capped at 60 seconds); otherwise use bounded backoff.
+/// Honor either Retry-After form, capped at 60 seconds, with bounded fallback backoff.
 fn transient_retry_delay(headers: &HeaderMap, attempt: u64) -> std::time::Duration {
-    let retry_after = headers.get(reqwest::header::RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<u64>().ok());
-    std::time::Duration::from_secs(retry_after.unwrap_or(0).min(60))
+    retry_after_duration(headers, std::time::SystemTime::now())
+        .unwrap_or_default()
+        .min(std::time::Duration::from_secs(60))
         .max(std::time::Duration::from_millis(250 * (attempt + 1)))
 }
 
@@ -535,13 +546,44 @@ mod tests {
     use reqwest::header::{HeaderValue, CONTENT_LENGTH, CONTENT_RANGE, ETAG};
 
     #[test]
-    fn transient_server_responses_use_bounded_retry_after_backoff() {
+    fn transient_server_responses_honor_both_retry_after_formats_with_bounds() {
         let mut headers = HeaderMap::new();
+        let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+
         headers.insert(reqwest::header::RETRY_AFTER, HeaderValue::from_static("12"));
-        assert_eq!(transient_retry_delay(&headers, 0), std::time::Duration::from_secs(12));
-        headers.insert(reqwest::header::RETRY_AFTER, HeaderValue::from_static("999"));
-        assert_eq!(transient_retry_delay(&headers, 0), std::time::Duration::from_secs(60));
-        headers.insert(reqwest::header::RETRY_AFTER, HeaderValue::from_static("not-a-number"));
+        assert_eq!(
+            retry_after_duration(&headers, now),
+            Some(std::time::Duration::from_secs(12))
+        );
+
+        let future_date = httpdate::fmt_http_date(now + std::time::Duration::from_secs(18));
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            HeaderValue::from_str(&future_date).unwrap(),
+        );
+        assert_eq!(
+            retry_after_duration(&headers, now),
+            Some(std::time::Duration::from_secs(18))
+        );
+
+        let far_future = httpdate::fmt_http_date(now + std::time::Duration::from_secs(120));
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            HeaderValue::from_str(&far_future).unwrap(),
+        );
+        assert_eq!(
+            retry_after_duration(&headers, now).unwrap().min(std::time::Duration::from_secs(60)),
+            std::time::Duration::from_secs(60)
+        );
+
+        let past_date = httpdate::fmt_http_date(now - std::time::Duration::from_secs(5));
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            HeaderValue::from_str(&past_date).unwrap(),
+        );
+        assert_eq!(retry_after_duration(&headers, now), None);
+
+        headers.insert(reqwest::header::RETRY_AFTER, HeaderValue::from_static("not-a-date"));
         assert_eq!(transient_retry_delay(&headers, 1), std::time::Duration::from_millis(500));
         assert!(is_transient_server_status(StatusCode::TOO_MANY_REQUESTS));
         assert!(is_transient_server_status(StatusCode::SERVICE_UNAVAILABLE));

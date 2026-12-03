@@ -22,7 +22,8 @@ A feature is complete only when implemented, automatically tested, and documente
 - [x] Preserve partial files after recoverable failures and allow retry/resume from Failed state
 - [x] Explicit cancel clears a pending pause request before cancelling
 - [x] Bounded retry for transient segmented 429/5xx responses with Retry-After delta-seconds support and cancellation-aware waits
-- [ ] Retry policy for single-stream transfers, HTTP-date Retry-After parsing and explicit redirect handling
+- [ ] Retry policy for single-stream transfers and explicit redirect handling
+- [x] Parse both delta-seconds and HTTP-date Retry-After values for segmented transient retries (60-second cap)
 - [x] Integration tests against controllable local HTTP server
 
 ## M2 — Segmented and adaptive engine
