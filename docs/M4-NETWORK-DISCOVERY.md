@@ -20,10 +20,11 @@ The command is read-only and performs a fresh OS enumeration on each invocation.
 ## Next steps
 
 1. Add periodic refresh and change notifications.
-2. Add interface-index discovery for both IPv4 and IPv6.
-3. Bind outbound sockets to a selected interface and verify the actual egress path.
-4. Add per-interface health probes and failure detection.
-5. Add a fair scheduler across independent upstream connections.
+2. Add IPv4 `IfIndex` mapping from `GetAdaptersAddresses` and retain the IPv6 interface index already exposed.
+3. Implement and test Windows per-socket interface binding for both address families.
+4. Verify the actual egress path with local and controlled external tests.
+5. Add per-interface health probes and failure detection.
+6. Add a fair scheduler across independent upstream connections.
 
 ## Important networking constraint
 
