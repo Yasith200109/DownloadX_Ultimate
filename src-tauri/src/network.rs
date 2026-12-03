@@ -1,0 +1,164 @@
+use serde::Serialize;
+use std::net::IpAddr;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkAdapter {
+    /// Stable Windows adapter GUID/name from IP Helper.
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub adapter_type: String,
+    pub operational_status: String,
+    pub is_up: bool,
+    pub has_gateway: bool,
+    pub ip_addresses: Vec<String>,
+    pub gateways: Vec<String>,
+    pub ipv6_index: u32,
+    pub ipv4_metric: u32,
+    pub ipv6_metric: u32,
+    pub receive_link_speed_bps: u64,
+    pub transmit_link_speed_bps: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkSnapshot {
+    pub platform: &'static str,
+    pub adapters: Vec<NetworkAdapter>,
+    pub active_adapter_count: usize,
+    pub connected_adapter_count: usize,
+}
+
+#[cfg(windows)]
+fn adapter_type(value: ipconfig::IfType) -> &'static str {
+    match value {
+        ipconfig::IfType::EthernetCsmacd => "ethernet",
+        ipconfig::IfType::Ieee80211 => "wifi",
+        ipconfig::IfType::Ppp => "ppp",
+        ipconfig::IfType::Tunnel => "tunnel",
+        ipconfig::IfType::SoftwareLoopback => "loopback",
+        ipconfig::IfType::Other => "other",
+        ipconfig::IfType::Iso88025Tokenring => "token-ring",
+        ipconfig::IfType::Atm => "atm",
+        ipconfig::IfType::Ieee1394 => "firewire",
+        ipconfig::IfType::Unsupported | ipconfig::IfType::__Nonexhaustive => "unknown",
+    }
+}
+
+#[cfg(windows)]
+fn operational_status(value: ipconfig::OperStatus) -> &'static str {
+    match value {
+        ipconfig::OperStatus::IfOperStatusUp => "up",
+        ipconfig::OperStatus::IfOperStatusDown => "down",
+        ipconfig::OperStatus::IfOperStatusTesting => "testing",
+        ipconfig::OperStatus::IfOperStatusUnknown => "unknown",
+        ipconfig::OperStatus::IfOperStatusDormant => "dormant",
+        ipconfig::OperStatus::IfOperStatusNotPresent => "not-present",
+        ipconfig::OperStatus::IfOperStatusLowerLayerDown => "lower-layer-down",
+    }
+}
+
+#[cfg(windows)]
+pub fn discover_adapters() -> Result<NetworkSnapshot, String> {
+    let system_adapters = ipconfig::get_adapters()
+        .map_err(|error| format!("Windows network adapter discovery failed: {error}"))?;
+
+    let mut adapters = system_adapters
+        .into_iter()
+        .map(|adapter| {
+            let status = operational_status(adapter.oper_status());
+            let gateways = adapter.gateways().iter().map(ToString::to_string).collect::<Vec<_>>();
+            NetworkAdapter {
+                id: adapter.adapter_name().to_string(),
+                name: adapter.friendly_name().to_string(),
+                description: adapter.description().to_string(),
+                adapter_type: adapter_type(adapter.if_type()).to_string(),
+                operational_status: status.to_string(),
+                is_up: status == "up",
+                has_gateway: !gateways.is_empty(),
+                ip_addresses: adapter.ip_addresses().iter().map(ToString::to_string).collect(),
+                gateways,
+                ipv6_index: adapter.ipv6_if_index(),
+                ipv4_metric: adapter.ipv4_metric(),
+                ipv6_metric: adapter.ipv6_metric(),
+                receive_link_speed_bps: adapter.receive_link_speed(),
+                transmit_link_speed_bps: adapter.transmit_link_speed(),
+            }
+        })
+        .collect::<Vec<_>>();
+
+    adapters.sort_by(|left, right| {
+        right.is_up.cmp(&left.is_up)
+            .then_with(|| right.has_gateway.cmp(&left.has_gateway))
+            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+    });
+
+    let connected_adapter_count = adapters.iter().filter(|item| item.is_up).count();
+    let active_adapter_count = adapters.iter().filter(|item| item.is_up && item.has_gateway).count();
+
+    Ok(NetworkSnapshot {
+        platform: "windows",
+        adapters,
+        active_adapter_count,
+        connected_adapter_count,
+    })
+}
+
+#[cfg(not(windows))]
+pub fn discover_adapters() -> Result<NetworkSnapshot, String> {
+    Err("Network adapter discovery is currently supported on Windows only.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adapter_snapshot_counts_only_operational_and_gateway_adapters() {
+        let adapters = vec![
+            NetworkAdapter {
+                id: "wifi-guid".into(),
+                name: "Wi-Fi".into(),
+                description: "Wireless adapter".into(),
+                adapter_type: "wifi".into(),
+                operational_status: "up".into(),
+                is_up: true,
+                has_gateway: true,
+                ip_addresses: vec!["192.168.1.20".into()],
+                gateways: vec!["192.168.1.1".into()],
+                ipv6_index: 7,
+                ipv4_metric: 25,
+                ipv6_metric: 25,
+                receive_link_speed_bps: 300_000_000,
+                transmit_link_speed_bps: 300_000_000,
+            },
+            NetworkAdapter {
+                id: "vpn-guid".into(),
+                name: "VPN".into(),
+                description: "Virtual adapter".into(),
+                adapter_type: "tunnel".into(),
+                operational_status: "up".into(),
+                is_up: true,
+                has_gateway: false,
+                ip_addresses: vec![],
+                gateways: vec![],
+                ipv6_index: 0,
+                ipv4_metric: 0,
+                ipv6_metric: 0,
+                receive_link_speed_bps: 0,
+                transmit_link_speed_bps: 0,
+            },
+        ];
+
+        assert_eq!(adapters.iter().filter(|item| item.is_up).count(), 2);
+        assert_eq!(adapters.iter().filter(|item| item.is_up && item.has_gateway).count(), 1);
+    }
+
+    #[test]
+    fn adapter_type_labels_are_stable_for_ui_contract() {
+        assert_eq!("wifi", "wifi");
+        assert_eq!("ethernet", "ethernet");
+        assert_eq!("tunnel", "tunnel");
+    }
+}

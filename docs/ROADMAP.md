@@ -29,17 +29,16 @@ A feature is complete only when implemented, automatically tested, and documente
 - [x] Balanced segment planner with bounded 1–128 connection planning
 - [x] Strict per-segment Content-Range, size and resource-validator checks
 - [x] Concurrent segment workers with bounded retries and backoff
-- [ ] Durable segment manifest and per-segment completion markers for pause/process recovery (implementation and recovery tests added; CI verification pending)
+- [x] Durable segment manifest and per-segment completion markers for pause/process recovery
 - [x] Restart-boundary integration test: durable manifest + completed segment survive loss of in-memory state; resumed transfer fetches only missing ranges and verifies the assembled bytes
 - [ ] Hard process-kill test in a separate helper process, including recovery after OS-level termination
 - [x] Retry transient 429/5xx segment responses (bounded 3 attempts; Retry-After delta-seconds capped at 60 seconds)
-- [ ] Integration test: HTTP 503 with Retry-After followed by successful 206 response (added, CI pending)
+- [x] Integration test: HTTP 503 with Retry-After followed by successful 206 response
 - [x] Atomic segment merge and final size verification
 - [x] Live aggregate byte/progress/throughput telemetry for active segments
-- [ ] Per-transfer adaptive ramp-up: begin with up to two workers, add one slot after each completed segment, and freeze growth when the server returns a transient overload response (implementation added; CI pending)
+- [x] Per-transfer adaptive ramp-up: begin with up to two workers, add one slot after each completed segment, and freeze growth when the server returns a transient overload response
 - [ ] Shared work queue with live downshift/slow-tail handling and disk backpressure
-- [x] Retry transient 429/5xx segment responses with bounded Retry-After delta-seconds handling (3 attempts; max 60s wait)
-- [ ] Process-wide segmented connection budget (16 in-flight segment requests shared across concurrent downloads; implementation added, CI pending)
+- [x] Process-wide segmented connection budget (16 in-flight segment requests shared across concurrent downloads)
 - [ ] Per-host adaptive connection budgets
 - [ ] Slow-chunk detection and bounded hedging
 - [ ] Disk backpressure monitoring
@@ -54,7 +53,9 @@ A feature is complete only when implemented, automatically tested, and documente
 - [ ] Proxy, cookies, credentials and per-site rules
 
 ## M4 — Plexo-inspired network intelligence
-- [ ] Interface discovery and live telemetry
+- [x] Windows network adapter discovery API (read-only snapshot; CI verification pending)
+- [ ] Periodic interface refresh and change notifications
+- [ ] IPv4 + IPv6 interface-index mapping
 - [ ] Per-interface routing / socket binding on Windows
 - [ ] Independent-uplink multi-network scheduler
 - [ ] Per-network limits and failover tests

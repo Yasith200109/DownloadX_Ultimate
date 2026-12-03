@@ -1,10 +1,16 @@
 mod engine;
+mod network;
 mod probe;
 pub mod segmented;
 
 use downloadx_core::{DownloadProbe, DownloadSummary};
 use engine::DownloadEngine;
 use tauri::{Manager, State};
+
+#[tauri::command]
+fn get_network_adapters() -> Result<network::NetworkSnapshot, String> {
+    network::discover_adapters()
+}
 
 #[tauri::command]
 fn get_downloads(engine: State<'_, DownloadEngine>) -> Vec<DownloadSummary> {
@@ -53,6 +59,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_downloads,
+            get_network_adapters,
             probe_download,
             start_download,
             pause_download,

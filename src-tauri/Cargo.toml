@@ -15,6 +15,9 @@ tokio-util = { version = "0.7", features = ["rt"] }
 futures-util = "0.3"
 uuid = { version = "1", features = ["v4"] }
 url = "2"
+
+[target.'cfg(windows)'.dependencies]
+ipconfig = "0.3.4"
 rusqlite = { version = "0.32", features = ["bundled"] }
 [features]
 default = ["custom-protocol"]
