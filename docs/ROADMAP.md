@@ -55,7 +55,7 @@ A feature is complete only when implemented, automatically tested, and documente
 ## M4 — Plexo-inspired network intelligence
 - [x] Windows network adapter discovery API (read-only snapshot; Windows CI build verified)
 - [ ] Periodic interface refresh and change notifications
-- [ ] IPv4 + IPv6 interface-index mapping
+- [x] IPv4 + IPv6 interface-index mapping (GUID-matched IPv4 `IfIndex` via `GetAdaptersAddresses`)
 - [ ] Per-interface routing / socket binding on Windows
 - [ ] Independent-uplink multi-network scheduler
 - [ ] Per-network limits and failover tests
