@@ -321,7 +321,7 @@ impl DownloadEngine {
         directory: PathBuf,
         cancellation: CancellationToken,
     ) -> Result<(), String> {
-        let (file_name, saved_etag, saved_modified, selected_local_address) = {
+        let (file_name, mut saved_etag, mut saved_modified, selected_local_address) = {
             let map = self.downloads.lock().map_err(|_| "Download state is unavailable.")?;
             let item = map.get(&id).ok_or("Download task no longer exists.")?;
             (item.file_name.clone(), item.etag.clone(), item.last_modified.clone(), item.local_address.clone())
@@ -366,6 +366,10 @@ impl DownloadEngine {
                     result = crate::probe::probe(&url) => result.ok(),
                 };
                 if let Some(capabilities) = probe {
+                    // Make validators discovered by the initial probe available to
+                    // automatic mid-stream recovery in this same transfer session.
+                    saved_etag = capabilities.etag.clone();
+                    saved_modified = capabilities.last_modified.clone();
                     if capabilities.supports_ranges
                         && capabilities.content_length.is_some_and(|size| size >= crate::segmented::MIN_SEGMENT_SIZE * 2)
                         && (capabilities.etag.is_some() || capabilities.last_modified.is_some())
