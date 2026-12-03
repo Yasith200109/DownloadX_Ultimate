@@ -173,18 +173,18 @@ mod tests {
                     let count = socket.read(&mut buffer).await.unwrap();
                     if count == 0 { break; }
                     request.extend_from_slice(&buffer[..count]);
-                    if request.windows(4).any(|w| w == b"\\r\\n\\r\\n") { break; }
+                    if request.windows(4).any(|w| w == b"\r\n\r\n") { break; }
                 }
                 let request = String::from_utf8_lossy(&request);
                 let first_line = request.lines().next().unwrap_or_default();
                 let is_redirect = first_line.contains(" /redirect ");
                 let is_head = first_line.starts_with("HEAD ");
                 let response = if is_redirect {
-                    "HTTP/1.1 302 Found\\r\\nLocation: /final.bin\\r\\nContent-Length: 0\\r\\nConnection: close\\r\\n\\r\\n".to_string()
+                    "HTTP/1.1 302 Found\r\nLocation: /final.bin\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
                 } else if is_head {
-                    "HTTP/1.1 200 OK\\r\\nContent-Length: 4\\r\\nETag: \\"redirect-v1\\"\\r\\nConnection: close\\r\\n\\r\\n".to_string()
+                    "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nETag: \"redirect-v1\"\r\nConnection: close\r\n\r\n".to_string()
                 } else {
-                    "HTTP/1.1 206 Partial Content\\r\\nContent-Length: 1\\r\\nContent-Range: bytes 0-0/4\\r\\nETag: \\"redirect-v1\\"\\r\\nConnection: close\\r\\n\\r\\nx".to_string()
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nContent-Range: bytes 0-0/4\r\nETag: \"redirect-v1\"\r\nConnection: close\r\n\r\nx".to_string()
                 };
                 socket.write_all(response.as_bytes()).await.unwrap();
             }
@@ -197,7 +197,7 @@ mod tests {
         assert_eq!(result.file_name, "final.bin");
         assert_eq!(result.status_code, 206);
         assert!(result.supports_ranges);
-        assert_eq!(result.etag.as_deref(), Some("\\\"redirect-v1\\\""));
+        assert_eq!(result.etag.as_deref(), Some("\\"redirect-v1\\""));
     }
 
     #[test]
