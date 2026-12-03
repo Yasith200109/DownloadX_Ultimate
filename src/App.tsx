@@ -10,12 +10,14 @@ const groups=[{title:"Workspace",items:[["Overview",LayoutDashboard],["All downl
 const bytes=(n:number)=>{if(!n)return "0 B";const u=["B","KB","MB","GB","TB"],i=Math.min(Math.floor(Math.log(n)/Math.log(1024)),4);return (n/1024**i).toFixed(i>1?1:0)+" "+u[i]};
 export default function App(){
  const [active,setActive]=useState("Overview"),[items,setItems]=useState<DownloadSummary[]>([]),[query,setQuery]=useState(""),[connected,setConnected]=useState(false);
- const [network,setNetwork]=useState<NetworkSnapshot|null>(null),[networkError,setNetworkError]=useState(""),[networkLoading,setNetworkLoading]=useState(false);\n const [showAdd,setShowAdd]=useState(false),[url,setUrl]=useState(""),[destination,setDestination]=useState(""),[formError,setFormError]=useState(""),[starting,setStarting]=useState(false),[probing,setProbing]=useState(false),[probe,setProbe]=useState<DownloadProbe|null>(null);
+ const [network,setNetwork]=useState<NetworkSnapshot|null>(null),[networkError,setNetworkError]=useState(""),[networkLoading,setNetworkLoading]=useState(false);
+ const [showAdd,setShowAdd]=useState(false),[url,setUrl]=useState(""),[destination,setDestination]=useState(""),[formError,setFormError]=useState(""),[starting,setStarting]=useState(false),[probing,setProbing]=useState(false),[probe,setProbe]=useState<DownloadProbe|null>(null);
  const refresh=()=>invoke<DownloadSummary[]>("get_downloads").then(v=>{setItems(v);setConnected(true)}).catch(()=>setConnected(false));
  useEffect(()=>{void refresh();const timer=window.setInterval(()=>void refresh(),900);return()=>window.clearInterval(timer)},[]);
  const filtered=useMemo(()=>items.filter(x=>x.fileName.toLowerCase().includes(query.toLowerCase())),[items,query]);
  const speed=items.reduce((n,x)=>n+x.bytesPerSecond,0),activeCount=items.filter(x=>x.state==="downloading"||x.state==="connecting").length,done=items.filter(x=>x.state==="completed").length;
  const refreshNetwork=async()=>{setNetworkLoading(true);setNetworkError("");try{setNetwork(await invoke<NetworkSnapshot>("get_network_adapters"))}catch(err){setNetworkError(String(err))}finally{setNetworkLoading(false)}};
+ useEffect(()=>{if(active==="Network studio")void refreshNetwork()},[active]);
  useEffect(()=>{if(active==="Network studio")void refreshNetwork()},[active]);
  const inspectLink=async()=>{setProbing(true);setFormError("");setProbe(null);try{setProbe(await invoke<DownloadProbe>("probe_download",{url:url.trim()}))}catch(err){setFormError(String(err))}finally{setProbing(false)}};
  const submit=async(e:FormEvent)=>{e.preventDefault();setStarting(true);setFormError("");try{await invoke("start_download",{url:url.trim(),destination:destination.trim()});setShowAdd(false);setUrl("");setProbe(null);void refresh()}catch(err){setFormError(String(err))}finally{setStarting(false)}};
