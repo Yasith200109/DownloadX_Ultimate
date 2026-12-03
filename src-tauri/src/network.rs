@@ -1,6 +1,4 @@
 use serde::Serialize;
-use std::net::IpAddr;
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkAdapter {
@@ -28,6 +26,12 @@ pub struct NetworkSnapshot {
     pub adapters: Vec<NetworkAdapter>,
     pub active_adapter_count: usize,
     pub connected_adapter_count: usize,
+}
+
+fn adapter_counts(adapters: &[NetworkAdapter]) -> (usize, usize) {
+    let connected = adapters.iter().filter(|item| item.is_up).count();
+    let active = adapters.iter().filter(|item| item.is_up && item.has_gateway).count();
+    (active, connected)
 }
 
 #[cfg(windows)]
@@ -94,8 +98,7 @@ pub fn discover_adapters() -> Result<NetworkSnapshot, String> {
             .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
     });
 
-    let connected_adapter_count = adapters.iter().filter(|item| item.is_up).count();
-    let active_adapter_count = adapters.iter().filter(|item| item.is_up && item.has_gateway).count();
+    let (active_adapter_count, connected_adapter_count) = adapter_counts(&adapters);
 
     Ok(NetworkSnapshot {
         platform: "windows",
@@ -151,14 +154,14 @@ mod tests {
             },
         ];
 
-        assert_eq!(adapters.iter().filter(|item| item.is_up).count(), 2);
-        assert_eq!(adapters.iter().filter(|item| item.is_up && item.has_gateway).count(), 1);
+        assert_eq!(adapter_counts(&adapters), (1, 2));
     }
-
+ 
+    #[cfg(windows)]
     #[test]
-    fn adapter_type_labels_are_stable_for_ui_contract() {
-        assert_eq!("wifi", "wifi");
-        assert_eq!("ethernet", "ethernet");
-        assert_eq!("tunnel", "tunnel");
+    fn windows_adapter_type_mapping_is_stable() {
+        assert_eq!(adapter_type(ipconfig::IfType::Ieee80211), "wifi");
+        assert_eq!(adapter_type(ipconfig::IfType::EthernetCsmacd), "ethernet");
+        assert_eq!(adapter_type(ipconfig::IfType::Tunnel), "tunnel");
     }
 }
