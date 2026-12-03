@@ -21,8 +21,8 @@ A feature is complete only when implemented, automatically tested, and documente
 - [ ] Crash-recovery end-to-end test with a real partial file and server
 - [x] Preserve partial files after recoverable failures and allow retry/resume from Failed state
 - [x] Explicit cancel clears a pending pause request before cancelling
-- [x] Bounded retry for transient segmented 429/5xx responses with Retry-After delta-seconds support and cancellation-aware waits
-- [ ] Retry policy for single-stream transfers and explicit redirect handling
+- [x] Bounded retry for transient segmented 429/5xx responses with Retry-After delta-seconds and HTTP-date support, a 60-second cap, and cancellation-aware waits
+- [ ] Retry policy for single-stream transfers and transfer redirect-policy review (link-probe redirects are explicitly bounded to 10 and covered by a final-URL integration test)
 - [x] Parse both delta-seconds and HTTP-date Retry-After values for segmented transient retries (60-second cap)
 - [x] Integration tests against controllable local HTTP server
 
