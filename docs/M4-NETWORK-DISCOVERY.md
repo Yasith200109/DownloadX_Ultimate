@@ -26,7 +26,7 @@ The HTTP engine now supports optional per-transfer source-IP binding through Req
 ## Next steps
 
 1. Add periodic refresh and change notifications.
-2. Add Windows integration tests that verify source-IP binding on real sockets for IPv4 and IPv6.
+2. Add Windows integration tests that verify source-IP binding on real sockets for IPv4 and IPv6. A local loopback integration test now checks that the actual transfer request originates from the selected IPv4 source address.
 3. Verify actual egress interface selection on multi-adapter machines; do not equate source-IP binding with interface-index pinning.
 4. If deterministic interface selection is required, integrate a custom socket connector that applies the Winsock interface option before connect without weakening TLS, proxy, redirect, or cancellation behavior.
 5. Add per-interface health probes and failure detection.

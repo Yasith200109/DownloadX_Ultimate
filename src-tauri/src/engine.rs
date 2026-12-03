@@ -754,17 +754,19 @@ mod tests {
         full_body: &'static [u8],
         range_body: &'static [u8],
         range_etag: &'static str,
-    ) -> (String, tokio::task::JoinHandle<()>) {
+    ) -> (String, tokio::task::JoinHandle<Vec<std::net::IpAddr>>) {
         use std::time::Duration;
         use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener, time::timeout};
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
+            let mut peer_addresses = Vec::new();
             // Fresh transfers perform HEAD, a one-byte range probe, then GET.
             // Resume tests make only one request, so stop accepting after a short idle window.
             for _ in 0..3 {
                 let accepted = timeout(Duration::from_secs(2), listener.accept()).await;
-                let Ok(Ok((mut socket, _))) = accepted else { break; };
+                let Ok(Ok((mut socket, peer))) = accepted else { break; };
+                peer_addresses.push(peer.ip());
                 let mut request = Vec::new();
                 let mut buffer = [0u8; 1024];
                 loop {
@@ -800,6 +802,7 @@ mod tests {
                     socket.write_all(full_body).await.unwrap();
                 }
             }
+            peer_addresses
         });
         (format!("http://{address}/sample.bin"), server)
     }
@@ -815,6 +818,33 @@ mod tests {
         engine.transfer(id.clone(), url, directory.clone(), CancellationToken::new()).await.unwrap();
         server.await.unwrap();
         assert_eq!(std::fs::read(directory.join("sample.bin")).unwrap(), b"abcdef");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+
+    #[tokio::test]
+    async fn selected_source_ip_is_used_for_actual_transfer_sockets() {
+        // 127.0.0.2 is a valid loopback source on Windows and requires no
+        // additional adapter or external network access.
+        let directory = std::env::temp_dir().join(format!(
+            "downloadx-source-bind-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let (url, server) = one_shot_http_server(b"abcdef", b"def", "\"v1\"").await;
+        let (engine, id) = test_engine("sample.bin", &directory, url.clone(), None).await;
+        engine.downloads.lock().unwrap().get_mut(&id).unwrap().local_address =
+            Some("127.0.0.2".into());
+
+        engine.transfer(id, url, directory.clone(), CancellationToken::new()).await.unwrap();
+        let peers = server.await.unwrap();
+
+        assert_eq!(std::fs::read(directory.join("sample.bin")).unwrap(), b"abcdef");
+        assert_eq!(peers.len(), 3, "expected HEAD, range probe, and transfer requests");
+        assert_eq!(
+            peers.last(),
+            Some(&"127.0.0.2".parse::<std::net::IpAddr>().unwrap()),
+            "the actual download request must originate from the selected source IP"
+        );
         let _ = std::fs::remove_dir_all(directory);
     }
 
