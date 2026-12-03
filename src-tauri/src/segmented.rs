@@ -559,7 +559,7 @@ mod tests {
         let future_date = httpdate::fmt_http_date(now + std::time::Duration::from_secs(18));
         headers.insert(
             reqwest::header::RETRY_AFTER,
-            HeaderValue::from_str(&future_date).unwrap(),
+            HeaderValue::from_bytes(future_date.as_bytes()).unwrap(),
         );
         assert_eq!(
             retry_after_duration(&headers, now),
@@ -569,7 +569,7 @@ mod tests {
         let far_future = httpdate::fmt_http_date(now + std::time::Duration::from_secs(120));
         headers.insert(
             reqwest::header::RETRY_AFTER,
-            HeaderValue::from_str(&far_future).unwrap(),
+            HeaderValue::from_bytes(far_future.as_bytes()).unwrap(),
         );
         assert_eq!(
             retry_after_duration(&headers, now).unwrap().min(std::time::Duration::from_secs(60)),
@@ -579,7 +579,7 @@ mod tests {
         let past_date = httpdate::fmt_http_date(now - std::time::Duration::from_secs(5));
         headers.insert(
             reqwest::header::RETRY_AFTER,
-            HeaderValue::from_str(&past_date).unwrap(),
+            HeaderValue::from_bytes(past_date.as_bytes()).unwrap(),
         );
         assert_eq!(retry_after_duration(&headers, now), None);
 
